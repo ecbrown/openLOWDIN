@@ -1,3 +1,4 @@
+! Copyright (C) 2026 Eric Brown
 !!******************************************************************************
 !!  This code is part of LOWDIN Quantum chemistry package
 !!

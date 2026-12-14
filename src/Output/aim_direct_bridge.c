@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Eric Brown */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
