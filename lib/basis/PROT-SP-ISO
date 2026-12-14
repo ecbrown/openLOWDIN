@@ -1,0 +1,31 @@
+O-HYDROGEN H_1 (PROT-SP-ISO) BASIS TYPE: 2
+# Webb, Iordanov & Hammes-Schiffer, JCP 117, 4106 (2002); alpha = 4 m_isotope / m_proton. (C) 2026 Eric Brown
+2
+1 0 1
+4 1.0
+2 1 1
+4 1.0
+
+O-HYDROGEN H-A_1 (PROT-SP-ISO) BASIS TYPE: 2
+# Webb, Iordanov & Hammes-Schiffer, JCP 117, 4106 (2002); alpha = 4 m_isotope / m_proton. (C) 2026 Eric Brown
+2
+1 0 1
+4 1.0
+2 1 1
+4 1.0
+
+O-HYDROGEN H-B_1 (PROT-SP-ISO) BASIS TYPE: 2
+# Webb, Iordanov & Hammes-Schiffer, JCP 117, 4106 (2002); alpha = 4 m_isotope / m_proton. (C) 2026 Eric Brown
+2
+1 0 1
+4 1.0
+2 1 1
+4 1.0
+
+O-HYDROGEN H_2 (PROT-SP-ISO) BASIS TYPE: 2
+# Webb, Iordanov & Hammes-Schiffer, JCP 117, 4106 (2002); alpha = 4 m_isotope / m_proton. (C) 2026 Eric Brown
+2
+1 0 1
+7.9960300055516 1.0
+2 1 1
+7.9960300055516 1.0
