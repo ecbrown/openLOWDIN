@@ -39,6 +39,7 @@ module Output_
   use InputOutput_
   use OutputBuilder_
   use AimWfxExporter_
+  use AimH5Exporter_
   use Stopwatch_
   implicit none
 
@@ -103,6 +104,7 @@ contains
     call MolecularSystem_loadFromFile("LOWDIN.DAT")
     call MolecularSystem_loadFromFile("LOWDIN.SYS")
     call AimWfxExporter_autoExportFromEnv()
+    call AimH5Exporter_autoExportFromEnv()
   end subroutine Output_autoExportAIM
 
 end module Output_

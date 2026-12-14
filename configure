@@ -50,6 +50,8 @@ FC="gfortran"
 FLAGS="1"
 LAPACK_TYPE="1"
 CUDAFLAGS="no"
+AIM_WFX="${AIM_WFX:-ON}"
+AIM_H5="${AIM_H5:-ON}"
 INLINEOPT='F'
 SED=sed
 if [[ $(uname -s) == Darwin ]]; then
@@ -59,6 +61,39 @@ fi
 ############################################
 # Script inline options
 ############################################
+SHORT_ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --aim-wfx=*)
+            AIM_WFX="${arg#*=}"
+            INLINEOPT='T'
+            ;;
+        --aim-h5=*)
+            AIM_H5="${arg#*=}"
+            INLINEOPT='T'
+            ;;
+        --enable-aim-wfx)
+            AIM_WFX="ON"
+            INLINEOPT='T'
+            ;;
+        --disable-aim-wfx)
+            AIM_WFX="OFF"
+            INLINEOPT='T'
+            ;;
+        --enable-aim-h5)
+            AIM_H5="ON"
+            INLINEOPT='T'
+            ;;
+        --disable-aim-h5)
+            AIM_H5="OFF"
+            INLINEOPT='T'
+            ;;
+        *)
+            SHORT_ARGS+=("$arg")
+            ;;
+    esac
+done
+set -- "${SHORT_ARGS[@]}"
 while getopts   "n:f:o:p:s:l:dh" OPTNAME
 do
     case $OPTNAME in
@@ -215,7 +250,7 @@ else
     CXX=g++
     CC=gcc
     CU="nvcc -arch=sm_20"
-    CFLAGS="-g -O2 -fopenmp -D gfortran"
+    CFLAGS="-g -O2 -fPIC -fopenmp -D gfortran"
     CPPFLAGS="-g -O2 -fopenmp -D gfortran -std=c++14 "
 fi
 
@@ -359,10 +394,30 @@ fi
 GSL_LIBS="-lgsl -lgslcblas"
 LIBINT_LIBS="-lr12 -lderiv -lint -lint2"
 LIBXC_LIBS="-lxcf03 -lxc"
+AIM_LIBS=""
+
+if [ "$AIM_WFX" = "ON" ] || [ "$AIM_WFX" = "1" ] || [ "$AIM_WFX" = "true" ]; then
+    AIM_WFX="ON"
+    CFLAGS="$CFLAGS -DAIM_WFX_ENABLED=1"
+    FCFLAGS="$FCFLAGS -DAIM_WFX_ENABLED=1"
+else
+    AIM_WFX="OFF"
+fi
+
+if [ "$AIM_H5" = "ON" ] || [ "$AIM_H5" = "1" ] || [ "$AIM_H5" = "true" ]; then
+    AIM_H5="ON"
+    AIM_LIBS="-lhdf5 -lpthread"
+    CFLAGS="$CFLAGS -DAIM_H5_ENABLED=1"
+    FCFLAGS="$FCFLAGS -DAIM_H5_ENABLED=1"
+else
+    AIM_H5="OFF"
+fi
+
+echo "AIM export options: AIM_WFX=$AIM_WFX AIM_H5=$AIM_H5"
 
 #------------------------------------------------------------------------------
 # checking libraries
-ALL_LIBS_TYPES="LAPACK_LIBS LIBINT_LIBS LIBXC_LIBS GSL_LIBS STDCPP_LIBS CUDA_LIBS"
+ALL_LIBS_TYPES="LAPACK_LIBS LIBINT_LIBS LIBXC_LIBS GSL_LIBS AIM_LIBS STDCPP_LIBS CUDA_LIBS"
 
 for LIB_TYPE in $ALL_LIBS_TYPES; do
     LIB_FLAGS=${!LIB_TYPE}
@@ -431,7 +486,10 @@ echo "STDCPP_LIBS = $STDCPP_LIBS"  >> CONFIG
 echo "GSL_LIBS = $GSL_LIBS"  >> CONFIG
 echo "LIBINT_LIBS = $LIBINT_LIBS"  >> CONFIG
 echo "LIBXC_LIBS = $LIBXC_LIBS"  >> CONFIG
+echo "AIM_LIBS = $AIM_LIBS"  >> CONFIG
 echo "CUDA_LIBS = $CUDA_LIBS" >> CONFIG
+echo "AIM_WFX = $AIM_WFX" >> CONFIG
+echo "AIM_H5 = $AIM_H5" >> CONFIG
 echo "JADAMILU_PLATFORM = $JADAMILU_PLATFORM" >> CONFIG
 echo "ALL_LIBS = $ALL_LIBS"  >> CONFIG
 echo "SED = $SED"  >> CONFIG

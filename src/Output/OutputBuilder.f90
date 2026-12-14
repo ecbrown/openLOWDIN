@@ -30,6 +30,7 @@ module OutputBuilder_
   use Vector_
   use String_
   use AimWfxExporter_
+  use AimH5Exporter_
   implicit none
 
   !>
@@ -411,6 +412,8 @@ contains
 
     case ("AIMWFXFILE")
 
+    case ("AIMH5FILE")
+
     case ("DENSITYPLOT")
       write (*, "(A20,I10)") "dimensions: ", this%dimensions
       write (*, "(A20,F10.5,F10.5,F10.5)") "Point 1 (a.u.): ", this%point1%values(1), this%point1%values(2), this%point1%values(3)
@@ -516,6 +519,9 @@ contains
 
     case ("AIMWFXFILE")
       call AimWfxExporter_exportDefault(this%fileName(1))
+
+    case ("AIMH5FILE")
+      call AimH5Exporter_exportDefault(this%fileName(1))
 
     case ("DENSITYPLOT")
       if (this%maxValue .eq. 0.0) this%maxValue = 0.5
