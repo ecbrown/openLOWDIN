@@ -217,6 +217,10 @@ if [ $extFile="lowdin" ]; then
         'END{ printf("\tInputSystem_numberOfSpeciesInCI =  %u\n",NR) }
     '| $SED "s/,/./g" >> $nameFile.aux
 
+    gawk "/INPUT_GAS/,/END/" $nameFile | grep -v "GAS" | $SED "s/=/ = /g" | gawk \
+        'END{ printf("\tInputSystem_numberOfSpeciesInGAS =  %u\n",NR) }
+    '| $SED "s/,/./g" >> $nameFile.aux
+
 
     grep  "SYSTEM_DESCRIPTION" $nameFile | $SED "s/SYSTEM_DESCRIPTION//g"  | $SED "s/=//g" | gawk '{printf("\tInputSystem_description = %s\n",$0)}' >> $nameFile.aux
 
@@ -345,6 +349,49 @@ if [ $extFile="lowdin" ]; then
                    printf("/\n")
     }
     ' | $SED "s/,/./g" >> $nameFile.aux
+
+    gawk "/INPUT_GAS/,/END/" $nameFile | grep -v "INPUT_GAS" | $SED "s/=/ = /g" | gawk \
+        '{
+                  printf("\n&InputGASNamelist\n")
+      for(i=1;i<=NF;i++){
+        kw=toupper($i)
+        if(kw=="SPECIES"){
+          printf("\tInputGAS_species = %s\n",toupper($(i+2)))
+        }
+        else if(kw=="NGAS"){
+          printf("\tInputGAS_ngas = %s\n",$(i+2))
+        }
+        else if(kw=="FROZENCORE"){
+          printf("\tInputGAS_frozenCore = %s\n",$(i+2))
+        }
+        else if(kw=="GASORB"){
+          printf("\tInputGAS_gasOrb = ")
+          for(k=i+2;k<=NF;k++){
+            if(toupper($k)=="SPECIES"||toupper($k)=="NGAS"||toupper($k)=="FROZENCORE"||toupper($k)=="MINOCC"||toupper($k)=="MAXOCC") break
+            printf("%s ",$k)
+          }
+          printf("\n")
+        }
+        else if(kw=="MINOCC"){
+          printf("\tInputGAS_minOcc = ")
+          for(k=i+2;k<=NF;k++){
+            if(toupper($k)=="SPECIES"||toupper($k)=="NGAS"||toupper($k)=="FROZENCORE"||toupper($k)=="GASORB"||toupper($k)=="MAXOCC") break
+            printf("%s ",$k)
+          }
+          printf("\n")
+        }
+        else if(kw=="MAXOCC"){
+          printf("\tInputGAS_maxOcc = ")
+          for(k=i+2;k<=NF;k++){
+            if(toupper($k)=="SPECIES"||toupper($k)=="NGAS"||toupper($k)=="FROZENCORE"||toupper($k)=="GASORB"||toupper($k)=="MINOCC") break
+            printf("%s ",$k)
+          }
+          printf("\n")
+        }
+      }
+      printf("/\n")
+    }
+    ' >> $nameFile.aux
 
     #################################################
     # Check custom basis sets/potentials in the input

@@ -34,6 +34,7 @@ module CI_
   use CIcore_ , only : CIcore_constructor
   use InputCI_
   use CImod_
+  use GASSCF_ , only : GASSCF_main
   implicit none
 
   public :: CI_main
@@ -66,18 +67,26 @@ contains
     read (job, "(I10)") numberOfSpeciesInCI
   
     write (*, *) "==============================================="
-    call InputCI_constructor()
-    if (numberOfSpeciesInCI .ne. 0) then
-      call InputCI_load(numberOfSpeciesInCI)
-    else
+    if (trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "SA-GASSCF" .or. &
+        trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "GASSCF") then
+      call InputCI_constructor()
       call InputCI_load(MolecularSystem_getNumberOfQuantumSpecies())
+      call GASSCF_main(numberOfSpeciesInCI)
+      call InputCI_destructor()
+    else
+      call InputCI_constructor()
+      if (numberOfSpeciesInCI .ne. 0) then
+        call InputCI_load(numberOfSpeciesInCI)
+      else
+        call InputCI_load(MolecularSystem_getNumberOfQuantumSpecies())
+      end if
+      call CIcore_constructor(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL)
+      call CImod_run()
+      call CImod_show()
+      call CImod_showEigenVectors()
+      call CImod_densityMatrices()
+      call CImod_destructor()
     end if
-    call CIcore_constructor(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL)
-    call CImod_run()
-    call CImod_show()
-    call CImod_showEigenVectors()
-    call CImod_densityMatrices()
-    call CImod_destructor()
   
     !!stop time
     call Stopwatch_stop(lowdin_stopwatch)

@@ -38,6 +38,8 @@ contains
       call SCF_main( "RHF" )
     case ('UHF')
       call SCF_main( "UHF" )
+    case ('APMO-SA-GASSCF', 'GASSCF', 'SA-GASSCF')
+      call SCF_main( "UHF" )
     case ('RKS')
       call SCF_main( "RKS" )
     case ('UKS')
@@ -64,7 +66,10 @@ contains
     end if
 
     if ((CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL /= "NONE" .or. CONTROL_instance%PT_ORDER .ge. 3) .and. &
-        trim(CONTROL_instance%METHOD) .ne. "UHF") then
+        trim(CONTROL_instance%METHOD) .ne. "UHF" .and. &
+        trim(CONTROL_instance%METHOD) .ne. "APMO-SA-GASSCF" .and. &
+        trim(CONTROL_instance%METHOD) .ne. "GASSCF" .and. &
+        trim(CONTROL_instance%METHOD) .ne. "SA-GASSCF") then
       print *, "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
       call SinglePoint_exception(WARNING, "CI calculations have been tested only for UHF. You have selected "//trim(CONTROL_instance%METHOD)// &
                             " The calculation will proceed but be mindful of the results", "At Solver module in run function")
@@ -84,7 +89,12 @@ contains
     if (CONTROL_instance%PT_ORDER /= 0) call PT_main()
 
     if (CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL /= "NONE") then
-      write (auxString, "(I10)") Input_instance%numberOfSpeciesInCI
+      if (trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "SA-GASSCF" .or. &
+          trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "GASSCF") then
+        write (auxString, "(I10)") Input_instance%numberOfSpeciesInGAS
+      else
+        write (auxString, "(I10)") Input_instance%numberOfSpeciesInCI
+      end if
       call CI_main(trim(auxString))
        !!calculate CI density properties
       if (CONTROL_instance%CI_STATES_TO_PRINT .ge. 1) call CalcProp_main( "lowdin" )

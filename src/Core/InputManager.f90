@@ -37,6 +37,7 @@ module InputManager_
     integer :: numberOfLJCenters
     integer :: numberOfOutputs
     integer :: numberOfSpeciesInCI
+    integer :: numberOfSpeciesInGAS
     integer :: numberOfFragments
     !!Task
     character(50) :: method
@@ -81,6 +82,7 @@ contains
     integer:: InputSystem_numberOfLJCenters
     integer:: InputSystem_numberOfOutputs
     integer:: InputSystem_numberOfSpeciesInCI
+    integer:: InputSystem_numberOfSpeciesInGAS
 
     NAMELIST /InputSystem/ &
       InputSystem_numberOfParticles, &
@@ -89,6 +91,7 @@ contains
       InputSystem_numberOfLJCenters, &
       InputSystem_numberOfOutputs, &
       InputSystem_numberOfSpeciesInCI, &
+      InputSystem_numberOfSpeciesInGAS, &
       InputSystem_description
 
     !! Get input name
@@ -118,6 +121,7 @@ contains
       InputSystem_numberOfLJCenters = 0
       InputSystem_numberOfOutputs = 0
       InputSystem_numberOfSpeciesInCI = 0
+      InputSystem_numberOfSpeciesInGAS = 0
       InputSystem_numberOfParticles = 0
       InputSystem_description = trim(Input_instance%systemName)
 
@@ -138,6 +142,7 @@ contains
       Input_instance%numberOfLJCenters = InputSystem_numberOfLJCenters
       Input_instance%numberOfOutputs = InputSystem_numberOfOutputs
       Input_instance%numberOfSpeciesInCI = InputSystem_numberOfSpeciesInCI
+      Input_instance%numberOfSpeciesInGAS = InputSystem_numberOfSpeciesInGAS
 
       !!done
 
@@ -240,7 +245,9 @@ contains
 
     !! If the method is for open shell systems
     if (trim(Input_instance%method) == "UHF" .or. trim(Input_instance%method) == "ROHF" .or. &
-        trim(Input_instance%method) == "UKS" .or. trim(Input_instance%method) == "ROKS") then
+        trim(Input_instance%method) == "UKS" .or. trim(Input_instance%method) == "ROKS" .or. &
+        trim(Input_instance%method) == "APMO-SA-GASSCF" .or. trim(Input_instance%method) == "GASSCF" .or. &
+        trim(Input_instance%method) == "SA-GASSCF") then
 
       CONTROL_instance%IS_OPEN_SHELL = .true.
 
@@ -256,6 +263,11 @@ contains
     CONTROL_instance%MOLLER_PLESSET_CORRECTION = input_instance%mollerPlessetCorrection
     CONTROL_instance%EPSTEIN_NESBET_CORRECTION = input_instance%epsteinNesbetCorrection
     CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL = input_instance%configurationInteractionLevel
+    if (trim(CONTROL_instance%METHOD) == "APMO-SA-GASSCF" .or. &
+        trim(CONTROL_instance%METHOD) == "GASSCF" .or. &
+        trim(CONTROL_instance%METHOD) == "SA-GASSCF") then
+      CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL = "SA-GASSCF"
+    end if
     CONTROL_instance%PT_ORDER = input_instance%propagatorTheoryCorrection
 
     ! if ( input_instance%mollerPlessetCorrection /= 0 ) then

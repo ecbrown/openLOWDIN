@@ -209,6 +209,18 @@ module CONTROL_
     integer :: CI_SCI_BUFFER_FACTOR
 
     !!***************************************************************************
+    !! APMO-SA-GASSCF
+    !!
+    integer :: GASSCF_MAX_ITERATIONS
+    integer :: GASSCF_MICRO_MAX_ITERATIONS
+    integer :: GASSCF_NUMBER_OF_ROOTS
+    integer :: GASSCF_TARGET_STATE
+    real(8) :: GASSCF_ENERGY_TOLERANCE
+    real(8) :: GASSCF_GRADIENT_TOLERANCE
+    real(8) :: GASSCF_LEVEL_SHIFT
+    real(8) :: GASSCF_STATE_WEIGHTS(16)
+
+    !!***************************************************************************
     !! Non-orthogonal CI
     !!
     logical :: NONORTHOGONAL_CONFIGURATION_INTERACTION
@@ -561,6 +573,18 @@ module CONTROL_
   integer :: LowdinParameters_CISCIBufferFactor
 
   !!***************************************************************************
+  !! APMO-SA-GASSCF
+  !!
+  integer :: LowdinParameters_gasscfMaxIterations
+  integer :: LowdinParameters_gasscfMicroMaxIterations
+  integer :: LowdinParameters_gasscfNumberOfRoots
+  integer :: LowdinParameters_gasscfTargetState
+  real(8) :: LowdinParameters_gasscfEnergyTolerance
+  real(8) :: LowdinParameters_gasscfGradientTolerance
+  real(8) :: LowdinParameters_gasscfLevelShift
+  real(8) :: LowdinParameters_gasscfStateWeights(16)
+
+  !!***************************************************************************
   !! Non-orthogonal CI
   !!
   logical :: LowdinParameters_nonOrthogonalConfigurationInteraction
@@ -897,6 +921,17 @@ module CONTROL_
     LowdinParameters_CISCICoreSpace, &
     LowdinParameters_CISCITargetSpace, &
     LowdinParameters_CISCIBufferFactor, &
+    !!***************************************************************************
+    !! APMO-SA-GASSCF
+    !!
+    LowdinParameters_gasscfMaxIterations, &
+    LowdinParameters_gasscfMicroMaxIterations, &
+    LowdinParameters_gasscfNumberOfRoots, &
+    LowdinParameters_gasscfTargetState, &
+    LowdinParameters_gasscfEnergyTolerance, &
+    LowdinParameters_gasscfGradientTolerance, &
+    LowdinParameters_gasscfLevelShift, &
+    LowdinParameters_gasscfStateWeights, &
     !!***************************************************************************
     !! Non-orthogonal CI
     !!
@@ -1255,6 +1290,14 @@ contains
     LowdinParameters_CIPrintEigenVectorsFormat = "OCCUPIED"
     LowdinParameters_CIPrintThreshold = 1E-1
     LowdinParameters_CISCIBufferFactor = 8
+    LowdinParameters_gasscfMaxIterations = 50
+    LowdinParameters_gasscfMicroMaxIterations = 4
+    LowdinParameters_gasscfNumberOfRoots = 1
+    LowdinParameters_gasscfTargetState = 1
+    LowdinParameters_gasscfEnergyTolerance = 1.0D-8
+    LowdinParameters_gasscfGradientTolerance = 1.0D-5
+    LowdinParameters_gasscfLevelShift = 0.05_8
+    LowdinParameters_gasscfStateWeights = -1.0_8
 
     !!***************************************************************************
     !! Non-orthogonal CI
@@ -1603,6 +1646,18 @@ contains
     CONTROL_instance%CI_SCI_CORE_SPACE = 100
     CONTROL_instance%CI_SCI_TARGET_SPACE = 10000
     CONTROL_instance%CI_SCI_BUFFER_FACTOR = 8
+
+    !!***************************************************************************
+    !! APMO-SA-GASSCF
+    !!
+    CONTROL_instance%GASSCF_MAX_ITERATIONS = 50
+    CONTROL_instance%GASSCF_MICRO_MAX_ITERATIONS = 4
+    CONTROL_instance%GASSCF_NUMBER_OF_ROOTS = 1
+    CONTROL_instance%GASSCF_TARGET_STATE = 1
+    CONTROL_instance%GASSCF_ENERGY_TOLERANCE = 1.0D-8
+    CONTROL_instance%GASSCF_GRADIENT_TOLERANCE = 1.0D-5
+    CONTROL_instance%GASSCF_LEVEL_SHIFT = 0.05_8
+    CONTROL_instance%GASSCF_STATE_WEIGHTS = -1.0_8
 
     !!***************************************************************************
     !! Non-orthogonal CI
@@ -2003,6 +2058,18 @@ contains
     CONTROL_instance%CI_SCI_BUFFER_FACTOR = LowdinParameters_CISCIBufferFactor
 
     !!***************************************************************************
+    !! APMO-SA-GASSCF
+    !!
+    CONTROL_instance%GASSCF_MAX_ITERATIONS = LowdinParameters_gasscfMaxIterations
+    CONTROL_instance%GASSCF_MICRO_MAX_ITERATIONS = LowdinParameters_gasscfMicroMaxIterations
+    CONTROL_instance%GASSCF_NUMBER_OF_ROOTS = LowdinParameters_gasscfNumberOfRoots
+    CONTROL_instance%GASSCF_TARGET_STATE = LowdinParameters_gasscfTargetState
+    CONTROL_instance%GASSCF_ENERGY_TOLERANCE = LowdinParameters_gasscfEnergyTolerance
+    CONTROL_instance%GASSCF_GRADIENT_TOLERANCE = LowdinParameters_gasscfGradientTolerance
+    CONTROL_instance%GASSCF_LEVEL_SHIFT = LowdinParameters_gasscfLevelShift
+    CONTROL_instance%GASSCF_STATE_WEIGHTS = LowdinParameters_gasscfStateWeights
+
+    !!***************************************************************************
     !! Non-orthogonal CI
     !!
     CONTROL_instance%NONORTHOGONAL_CONFIGURATION_INTERACTION = LowdinParameters_nonOrthogonalConfigurationInteraction
@@ -2374,6 +2441,15 @@ contains
     LowdinParameters_CISCICoreSpace = CONTROL_instance%CI_SCI_CORE_SPACE
     LowdinParameters_CISCITargetSpace = CONTROL_instance%CI_SCI_TARGET_SPACE
     LowdinParameters_CISCIBufferFactor = CONTROL_instance%CI_SCI_BUFFER_FACTOR
+
+    LowdinParameters_gasscfMaxIterations = CONTROL_instance%GASSCF_MAX_ITERATIONS
+    LowdinParameters_gasscfMicroMaxIterations = CONTROL_instance%GASSCF_MICRO_MAX_ITERATIONS
+    LowdinParameters_gasscfNumberOfRoots = CONTROL_instance%GASSCF_NUMBER_OF_ROOTS
+    LowdinParameters_gasscfTargetState = CONTROL_instance%GASSCF_TARGET_STATE
+    LowdinParameters_gasscfEnergyTolerance = CONTROL_instance%GASSCF_ENERGY_TOLERANCE
+    LowdinParameters_gasscfGradientTolerance = CONTROL_instance%GASSCF_GRADIENT_TOLERANCE
+    LowdinParameters_gasscfLevelShift = CONTROL_instance%GASSCF_LEVEL_SHIFT
+    LowdinParameters_gasscfStateWeights = CONTROL_instance%GASSCF_STATE_WEIGHTS
 
     !!***************************************************************************
     !! Non-orthogonal CI
