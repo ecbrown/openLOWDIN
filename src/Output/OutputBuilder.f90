@@ -31,6 +31,7 @@ module OutputBuilder_
   use String_
   use AimWfxExporter_
   use AimH5Exporter_
+  use AimDirectBridge_
   implicit none
 
   !>
@@ -414,6 +415,8 @@ contains
 
     case ("AIMH5FILE")
 
+    case ("AIMDIRECT")
+
     case ("DENSITYPLOT")
       write (*, "(A20,I10)") "dimensions: ", this%dimensions
       write (*, "(A20,F10.5,F10.5,F10.5)") "Point 1 (a.u.): ", this%point1%values(1), this%point1%values(2), this%point1%values(3)
@@ -522,6 +525,9 @@ contains
 
     case ("AIMH5FILE")
       call AimH5Exporter_exportDefault(this%fileName(1))
+
+    case ("AIMDIRECT")
+      call AimDirectBridge_autoRunFromEnv()
 
     case ("DENSITYPLOT")
       if (this%maxValue .eq. 0.0) this%maxValue = 0.5

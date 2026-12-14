@@ -40,6 +40,7 @@ module Output_
   use OutputBuilder_
   use AimWfxExporter_
   use AimH5Exporter_
+  use AimDirectBridge_
   use Stopwatch_
   implicit none
 
@@ -105,6 +106,7 @@ contains
     call MolecularSystem_loadFromFile("LOWDIN.SYS")
     call AimWfxExporter_autoExportFromEnv()
     call AimH5Exporter_autoExportFromEnv()
+    call AimDirectBridge_autoRunFromEnv()
   end subroutine Output_autoExportAIM
 
 end module Output_

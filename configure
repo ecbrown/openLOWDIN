@@ -52,6 +52,8 @@ LAPACK_TYPE="1"
 CUDAFLAGS="no"
 AIM_WFX="${AIM_WFX:-ON}"
 AIM_H5="${AIM_H5:-ON}"
+OPENLOWDIN_ENABLE_AIM_DIRECT="${OPENLOWDIN_ENABLE_AIM_DIRECT:-OFF}"
+AIM_AMALGAMATION_DIR="${AIM_AMALGAMATION_DIR:-}"
 INLINEOPT='F'
 SED=sed
 if [[ $(uname -s) == Darwin ]]; then
@@ -86,6 +88,22 @@ for arg in "$@"; do
             ;;
         --disable-aim-h5)
             AIM_H5="OFF"
+            INLINEOPT='T'
+            ;;
+        --aim-direct=*)
+            OPENLOWDIN_ENABLE_AIM_DIRECT="${arg#*=}"
+            INLINEOPT='T'
+            ;;
+        --enable-aim-direct)
+            OPENLOWDIN_ENABLE_AIM_DIRECT="ON"
+            INLINEOPT='T'
+            ;;
+        --disable-aim-direct)
+            OPENLOWDIN_ENABLE_AIM_DIRECT="OFF"
+            INLINEOPT='T'
+            ;;
+        --aim-amalgamation-dir=*)
+            AIM_AMALGAMATION_DIR="${arg#*=}"
             INLINEOPT='T'
             ;;
         *)
@@ -413,7 +431,24 @@ else
     AIM_H5="OFF"
 fi
 
-echo "AIM export options: AIM_WFX=$AIM_WFX AIM_H5=$AIM_H5"
+if [ "$OPENLOWDIN_ENABLE_AIM_DIRECT" = "ON" ] || [ "$OPENLOWDIN_ENABLE_AIM_DIRECT" = "1" ] || [ "$OPENLOWDIN_ENABLE_AIM_DIRECT" = "true" ]; then
+    OPENLOWDIN_ENABLE_AIM_DIRECT="ON"
+    if [ -z "$AIM_AMALGAMATION_DIR" ] && [ -d "$TOPDIR/../aim/build/amalgamation" ]; then
+        AIM_AMALGAMATION_DIR="$(cd "$TOPDIR/../aim/build/amalgamation" && pwd)"
+    fi
+    if [ -z "$AIM_AMALGAMATION_DIR" ] || [ ! -f "$AIM_AMALGAMATION_DIR/aim.h" ] || [ ! -f "$AIM_AMALGAMATION_DIR/aim.c" ]; then
+        echo "ERROR: OPENLOWDIN_ENABLE_AIM_DIRECT=ON requires aim.h and aim.c in AIM_AMALGAMATION_DIR (got '$AIM_AMALGAMATION_DIR')"
+        exit 1
+    fi
+    CFLAGS="$CFLAGS -DOPENLOWDIN_ENABLE_AIM_DIRECT=1 -I$AIM_AMALGAMATION_DIR"
+    FCFLAGS="$FCFLAGS -DOPENLOWDIN_ENABLE_AIM_DIRECT=1"
+    AIM_LIBS="$AIM_LIBS -lm"
+else
+    OPENLOWDIN_ENABLE_AIM_DIRECT="OFF"
+    AIM_AMALGAMATION_DIR=""
+fi
+
+echo "AIM export options: AIM_WFX=$AIM_WFX AIM_H5=$AIM_H5 OPENLOWDIN_ENABLE_AIM_DIRECT=$OPENLOWDIN_ENABLE_AIM_DIRECT"
 
 #------------------------------------------------------------------------------
 # checking libraries
@@ -490,6 +525,8 @@ echo "AIM_LIBS = $AIM_LIBS"  >> CONFIG
 echo "CUDA_LIBS = $CUDA_LIBS" >> CONFIG
 echo "AIM_WFX = $AIM_WFX" >> CONFIG
 echo "AIM_H5 = $AIM_H5" >> CONFIG
+echo "OPENLOWDIN_ENABLE_AIM_DIRECT = $OPENLOWDIN_ENABLE_AIM_DIRECT" >> CONFIG
+echo "AIM_AMALGAMATION_DIR = $AIM_AMALGAMATION_DIR" >> CONFIG
 echo "JADAMILU_PLATFORM = $JADAMILU_PLATFORM" >> CONFIG
 echo "ALL_LIBS = $ALL_LIBS"  >> CONFIG
 echo "SED = $SED"  >> CONFIG

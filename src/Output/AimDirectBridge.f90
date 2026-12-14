@@ -1,0 +1,229 @@
+!!******************************************************************************
+!!  This code is part of LOWDIN Quantum chemistry package
+!!
+!!  this program has been developed under direction of:
+!!
+!!  Prof. A REYES' Lab. Universidad Nacional de Colombia
+!!    http://www.qcc.unal.edu.co
+!!  Prof. R. FLORES' Lab. Universidad de Guadalajara
+!!    http://www.cucei.udg.mx/~robertof
+!!
+!!    Todos los derechos reservados, 2013
+!!
+!!******************************************************************************
+
+!>
+!! @brief Optional direct libaim 0.0.1 C17 amalgamation bridge
+!!        (enabled only when configured with OPENLOWDIN_ENABLE_AIM_DIRECT=ON).
+!!
+module AimDirectBridge_
+  use, intrinsic :: iso_c_binding
+  use AimStateBuilder_
+  implicit none
+
+  public :: &
+    AimDirectBridge_isEnabled, &
+    AimDirectBridge_run, &
+    AimDirectBridge_autoRunFromEnv
+
+  private
+
+  interface
+    function openlowdin_aim_direct_is_enabled() &
+        bind(C, name="openlowdin_aim_direct_is_enabled")
+      import :: c_int32_t
+      integer(c_int32_t) :: openlowdin_aim_direct_is_enabled
+    end function openlowdin_aim_direct_is_enabled
+
+    function openlowdin_aim_direct_ctx_create( &
+        n_atoms, atomic_Z, atom_xyz, has_electrons, n_e_prims, &
+        e_prim_ctr_1based, e_prim_lxyz, e_prim_exp, n_e_mo, e_mo_occ, e_mo_prim_c) &
+        bind(C, name="openlowdin_aim_direct_ctx_create")
+      import :: c_ptr, c_int32_t
+      integer(c_int32_t), value :: n_atoms, has_electrons, n_e_prims, n_e_mo
+      type(c_ptr), value :: atomic_Z, atom_xyz
+      type(c_ptr), value :: e_prim_ctr_1based, e_prim_lxyz, e_prim_exp
+      type(c_ptr), value :: e_mo_occ, e_mo_prim_c
+      type(c_ptr) :: openlowdin_aim_direct_ctx_create
+    end function openlowdin_aim_direct_ctx_create
+
+    function openlowdin_aim_direct_add_species( &
+        ctx_ptr, symbol, mass_me, charge, spin, stats_code, n_particles, &
+        n_prims, prim_xyz, prim_keith_types, prim_exp, n_orb, mo_occ, mo_prim_c, &
+        has_ea_2rdm, ea_n_e_orb, ea_n_sp_orb, gamma_ea) &
+        bind(C, name="openlowdin_aim_direct_add_species")
+      import :: c_ptr, c_char, c_double, c_int32_t
+      type(c_ptr), value :: ctx_ptr
+      character(kind=c_char), intent(in) :: symbol(*)
+      real(c_double), value :: mass_me, charge, spin, n_particles
+      integer(c_int32_t), value :: stats_code, n_prims, n_orb
+      integer(c_int32_t), value :: has_ea_2rdm, ea_n_e_orb, ea_n_sp_orb
+      type(c_ptr), value :: prim_xyz, prim_keith_types, prim_exp
+      type(c_ptr), value :: mo_occ, mo_prim_c, gamma_ea
+      integer(c_int32_t) :: openlowdin_aim_direct_add_species
+    end function openlowdin_aim_direct_add_species
+
+    function openlowdin_aim_direct_integrate( &
+        ctx_ptr, out_json_path, n_basins_out, sum_gamma_n_out) &
+        bind(C, name="openlowdin_aim_direct_integrate")
+      import :: c_ptr, c_char, c_int32_t, c_double
+      type(c_ptr), value :: ctx_ptr
+      character(kind=c_char), intent(in) :: out_json_path(*)
+      integer(c_int32_t), intent(out) :: n_basins_out
+      real(c_double), intent(out) :: sum_gamma_n_out
+      integer(c_int32_t) :: openlowdin_aim_direct_integrate
+    end function openlowdin_aim_direct_integrate
+
+    subroutine openlowdin_aim_direct_ctx_destroy(ctx_ptr) &
+        bind(C, name="openlowdin_aim_direct_ctx_destroy")
+      import :: c_ptr
+      type(c_ptr), value :: ctx_ptr
+    end subroutine openlowdin_aim_direct_ctx_destroy
+  end interface
+
+contains
+
+  logical function AimDirectBridge_isEnabled() result(enabled)
+    implicit none
+    enabled = (openlowdin_aim_direct_is_enabled() /= 0_c_int32_t)
+  end function AimDirectBridge_isEnabled
+
+  subroutine AimDirectBridge_run(state, jsonPath, statusOut)
+    implicit none
+    type(AimExportState), intent(in), target :: state
+    character(*), intent(in) :: jsonPath
+    integer, intent(out), optional :: statusOut
+
+    type(c_ptr) :: dctx
+    type(c_ptr) :: pAtomZ, pAtomXYZ, pECtr, pELXYZ, pEExp, pEOcc, pEC
+    type(c_ptr) :: pSXYZ, pSKType, pSExp, pSOcc, pSC, pGEA
+    integer(c_int32_t) :: rc, hasE, hasEA, nBasins
+    real(c_double) :: sumGN
+    integer :: s
+
+    if (present(statusOut)) statusOut = 0
+    if (.not. AimDirectBridge_isEnabled()) then
+      if (present(statusOut)) statusOut = -1
+      return
+    end if
+
+    pAtomZ = c_null_ptr
+    pAtomXYZ = c_null_ptr
+    if (state%nAtoms > 0) then
+      pAtomZ = c_loc(state%atomicZ(1))
+      pAtomXYZ = c_loc(state%atomXYZ(1, 1))
+    end if
+
+    hasE = 0_c_int32_t
+    pECtr = c_null_ptr
+    pELXYZ = c_null_ptr
+    pEExp = c_null_ptr
+    pEOcc = c_null_ptr
+    pEC = c_null_ptr
+    if (state%hasElectrons .and. state%nEPrims > 0 .and. state%nEMO > 0) then
+      hasE = 1_c_int32_t
+      pECtr = c_loc(state%ePrimCtr(1))
+      pELXYZ = c_loc(state%ePrimLXYZ(1, 1))
+      pEExp = c_loc(state%ePrimExp(1))
+      pEOcc = c_loc(state%eMOOcc(1))
+      pEC = c_loc(state%eMOPrimC(1, 1))
+    end if
+
+    dctx = openlowdin_aim_direct_ctx_create( &
+        int(state%nAtoms, c_int32_t), &
+        pAtomZ, &
+        pAtomXYZ, &
+        hasE, &
+        int(state%nEPrims, c_int32_t), &
+        pECtr, &
+        pELXYZ, &
+        pEExp, &
+        int(state%nEMO, c_int32_t), &
+        pEOcc, &
+        pEC)
+
+    if (.not. c_associated(dctx)) then
+      if (present(statusOut)) statusOut = -2
+      return
+    end if
+
+    rc = 0_c_int32_t
+    do s = 1, state%nQSpecies
+      if (state%qSpecies(s)%nPrims <= 0) cycle
+      pSXYZ = c_loc(state%qSpecies(s)%primCenterXYZ(1, 1))
+      pSKType = c_loc(state%qSpecies(s)%primType(1))
+      pSExp = c_loc(state%qSpecies(s)%primExp(1))
+      pSOcc = c_null_ptr
+      pSC = c_null_ptr
+      if (state%qSpecies(s)%nOrb > 0) then
+        pSOcc = c_loc(state%qSpecies(s)%moOcc(1))
+        pSC = c_loc(state%qSpecies(s)%moPrimC(1, 1))
+      end if
+      hasEA = 0_c_int32_t
+      pGEA = c_null_ptr
+      if (state%qSpecies(s)%hasEA2RDM .and. allocated(state%qSpecies(s)%gammaEA)) then
+        hasEA = 1_c_int32_t
+        pGEA = c_loc(state%qSpecies(s)%gammaEA(1))
+      end if
+
+      rc = openlowdin_aim_direct_add_species( &
+          dctx, &
+          trim(state%qSpecies(s)%symbol)//c_null_char, &
+          real(state%qSpecies(s)%massMe, c_double), &
+          real(state%qSpecies(s)%charge, c_double), &
+          real(state%qSpecies(s)%spin, c_double), &
+          int(state%qSpecies(s)%statsCode, c_int32_t), &
+          real(state%qSpecies(s)%nParticles, c_double), &
+          int(state%qSpecies(s)%nPrims, c_int32_t), &
+          pSXYZ, &
+          pSKType, &
+          pSExp, &
+          int(state%qSpecies(s)%nOrb, c_int32_t), &
+          pSOcc, &
+          pSC, &
+          hasEA, &
+          int(state%qSpecies(s)%eaNEOrb, c_int32_t), &
+          int(state%qSpecies(s)%eaNSpOrb, c_int32_t), &
+          pGEA)
+      if (rc /= 0_c_int32_t) exit
+    end do
+
+    nBasins = 0_c_int32_t
+    sumGN = 0.0_c_double
+    if (rc == 0_c_int32_t) then
+      rc = openlowdin_aim_direct_integrate(dctx, trim(jsonPath)//c_null_char, nBasins, sumGN)
+    end if
+    call openlowdin_aim_direct_ctx_destroy(dctx)
+    if (present(statusOut)) statusOut = int(rc)
+    if (rc == 0_c_int32_t) then
+      write (*, "(A,I0,A,F12.6)") " [AIM-DIRECT] Integrated MC basins: ", int(nBasins), " sum_Gamma_N=", sumGN
+    end if
+  end subroutine AimDirectBridge_run
+
+  subroutine AimDirectBridge_autoRunFromEnv()
+    implicit none
+    character(512) :: directVal, exportDir, basePrefix, jsonPath
+    integer :: valLen, dirLen, rc
+    type(AimExportState) :: state
+
+    if (.not. AimDirectBridge_isEnabled()) return
+    call get_environment_variable("OPENLOWDIN_AIM_DIRECT", directVal, length=valLen)
+    if (valLen <= 0) return
+    if (trim(adjustl(directVal)) /= "1" .and. trim(adjustl(directVal)) /= "ON" .and. &
+        trim(adjustl(directVal)) /= "true") return
+
+    call get_environment_variable("OPENLOWDIN_AIM_EXPORT_DIR", exportDir, length=dirLen)
+    call AimStateBuilder_getExportPrefix(basePrefix)
+    if (dirLen > 0) then
+      call execute_command_line("mkdir -p '"//trim(adjustl(exportDir))//"'")
+      jsonPath = trim(adjustl(exportDir))//"/"//trim(basePrefix)//".direct.aim.json"
+    else
+      jsonPath = trim(basePrefix)//".direct.aim.json"
+    end if
+
+    call AimStateBuilder_build(state)
+    call AimDirectBridge_run(state, trim(jsonPath), rc)
+    call AimStateBuilder_destroy(state)
+  end subroutine AimDirectBridge_autoRunFromEnv
+
+end module AimDirectBridge_

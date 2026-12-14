@@ -24,6 +24,9 @@ F90_OBJECTS = \$(addprefix \$(LOCAL_BUILD_DIR)/, \$(patsubst %.f90, %.o, \$(F90_
 C_OBJECTS   = \$(addprefix \$(LOCAL_BUILD_DIR)/, \$(patsubst %.c, %.o, \$(C_SOURCES)))
 CPP_OBJECTS   = \$(addprefix \$(LOCAL_BUILD_DIR)/, \$(patsubst %.cpp, %.o, \$(CPP_SOURCES)))
 OBJECTS     = \$(F90_OBJECTS) \$(C_OBJECTS) \$(CPP_OBJECTS)
+ifeq (\$(OPENLOWDIN_ENABLE_AIM_DIRECT),ON)
+OBJECTS += \$(LOCAL_BUILD_DIR)/aim_amalgamation.o
+endif
 
 # Define this folder's library target name
 LIB_TARGET = \$(LOCAL_BUILD_DIR)/\$(DIR_NAME).a
@@ -110,6 +113,12 @@ LIBS=\$(ALL_LIBS)
 # Rule for compiling C files
 \$(LOCAL_BUILD_DIR)/%.o: %.c
 	\$(CC) \$(CFLAGS) -I. -c \$< -o \$@
+
+ifeq (\$(OPENLOWDIN_ENABLE_AIM_DIRECT),ON)
+AIM_DIRECT_H5_DEF := \$(if \$(filter ON,\$(AIM_H5)),-DAIM_HAVE_HDF5=1,)
+\$(LOCAL_BUILD_DIR)/aim_amalgamation.o: \$(AIM_AMALGAMATION_DIR)/aim.c
+	\$(CC) \$(CFLAGS) -std=gnu17 -ffp-contract=off -I\$(AIM_AMALGAMATION_DIR) \$(AIM_DIRECT_H5_DEF) -c \$< -o \$@
+endif
 
 # Rule for compiling C++ files
 \$(LOCAL_BUILD_DIR)/%.o: %.cpp
