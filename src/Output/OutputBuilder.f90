@@ -29,6 +29,7 @@ module OutputBuilder_
   use Matrix_
   use Vector_
   use String_
+  use AimWfxExporter_
   implicit none
 
   !>
@@ -408,6 +409,8 @@ contains
 
     case ("EXTENDEDWFNFILE")
 
+    case ("AIMWFXFILE")
+
     case ("DENSITYPLOT")
       write (*, "(A20,I10)") "dimensions: ", this%dimensions
       write (*, "(A20,F10.5,F10.5,F10.5)") "Point 1 (a.u.): ", this%point1%values(1), this%point1%values(2), this%point1%values(3)
@@ -510,6 +513,9 @@ contains
       call OutputBuilder_writeMoldenFile(this)
       call OutputBuilder_generateAIMFiles(this)
       call OutputBuilder_generateExtendedWfnFile(this)
+
+    case ("AIMWFXFILE")
+      call AimWfxExporter_exportDefault(this%fileName(1))
 
     case ("DENSITYPLOT")
       if (this%maxValue .eq. 0.0) this%maxValue = 0.5

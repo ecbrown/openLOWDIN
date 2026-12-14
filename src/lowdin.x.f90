@@ -28,7 +28,7 @@ program lowdin_
   use InputManager_
   use MolecularSystem_
   use Solver_,          only : Solver_main
-  use Output_,          only : Output_main
+  use Output_,          only : Output_main, Output_autoExportAIM
   implicit none
 
   character(50) :: strAuxNumber
@@ -163,6 +163,8 @@ program lowdin_
     write (strAuxNumber, "(I10)") Input_instance%numberOfOutputs
     call Output_main(trim(strAuxNumber))
   end if
+
+  call Output_autoExportAIM()
 
   !!Cleaning
   call MolecularSystem_destroy()

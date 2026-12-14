@@ -38,10 +38,11 @@ module Output_
   use Matrix_
   use InputOutput_
   use OutputBuilder_
+  use AimWfxExporter_
   use Stopwatch_
   implicit none
 
-  public Output_main
+  public Output_main, Output_autoExportAIM
 
 contains
 
@@ -96,6 +97,13 @@ contains
     write (*, "(A,F10.3,A4)") "** TOTAL Elapsed Time Outputs : ", lowdin_stopwatch%elapsetWTime, " (s)"
     write (*, *) ""
   end subroutine Output_main
+
+  subroutine Output_autoExportAIM()
+    implicit none
+    call MolecularSystem_loadFromFile("LOWDIN.DAT")
+    call MolecularSystem_loadFromFile("LOWDIN.SYS")
+    call AimWfxExporter_autoExportFromEnv()
+  end subroutine Output_autoExportAIM
 
 end module Output_
 
