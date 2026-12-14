@@ -1003,6 +1003,7 @@ contains
     character(100) :: arguments(2)
     type(matrix), allocatable :: coefficients(:), atomicDensityMatrix(:, :), ciDensityMatrix(:, :), auxDensMatrix(:, :)
     type(matrix), allocatable :: kineticMatrix(:), attractionMatrix(:), externalPotMatrix(:)
+    real(8) :: speciesKinetic, stateKinetic
     integer numberOfSpecies
     type(matrix) :: auxdensityEigenVectors
     type(matrix) :: densityEigenVectors
@@ -1412,12 +1413,20 @@ contains
       unit = 29
 
       file = trim(CONTROL_instance%INPUT_FILE)//"Matrices.ci"
-      open (unit=unit, file=trim(file), status="new", form="formatted")
+      open (unit=unit, file=trim(file), status="replace", form="formatted")
 
      !! Building the CI reduced density matrix in the atomic orbital representation
       do species = 1, numberOfSpecies
         speciesName = MolecularSystem_getNameOfSpecies(species)
         numberOfContractions = MolecularSystem_getTotalNumberOfContractions(species)
+
+        !! The AIM ground-state export needs the unrounded 1-RDM in the
+        !! orthonormal CI orbitals, including when natural-orbital printing is off.
+        write (unit, '(A)') "CIMORDM1", trim(speciesName)
+        write (unit, *) size(ciDensityMatrix(species, 1)%values, kind=8)
+        do mu = 1, numberOfContractions
+          write (unit, '(*(1X,ES24.16E3))') ciDensityMatrix(species, 1)%values(mu, :)
+        end do
 
         do state = 1, CONTROL_instance%CI_STATES_TO_PRINT
 
@@ -1460,9 +1469,12 @@ contains
       write (*, *) ""
       do state = 1, CONTROL_instance%CI_STATES_TO_PRINT
         write (*, *) " STATE: ", state
+        stateKinetic = 0.0_8
         do species = 1, molecularSystem_instance%numberOfQuantumSpecies
+          speciesKinetic = sum(transpose(atomicDensityMatrix(species, state)%values)*kineticMatrix(species)%values)
+          stateKinetic = stateKinetic + speciesKinetic
           write (*, "(A38,F25.12)") trim(MolecularSystem_instance%species(species)%symbol)// &
-            " Kinetic energy = ", sum(transpose(atomicDensityMatrix(species, state)%values)*kineticMatrix(species)%values)
+            " Kinetic energy = ", speciesKinetic
           write (*, "(A38,F25.12)") trim(MolecularSystem_instance%species(species)%symbol)// &
             "/Fixed interact. energy = ", sum(transpose(atomicDensityMatrix(species, state)%values)*attractionMatrix(species)%values)
           if (CONTROL_instance%IS_THERE_EXTERNAL_POTENTIAL) &
@@ -1470,6 +1482,10 @@ contains
             " Ext Pot energy = ", sum(transpose(atomicDensityMatrix(species, state)%values)*externalPotMatrix(species)%values)
           print *, ""
         end do
+        if (state == 1) then
+          call Vector_writeToFile(unit=unit, arguments=["CITOTALENERGY1"], value=CIcore_instance%eigenValues%values(1))
+          call Vector_writeToFile(unit=unit, arguments=["CIKINETICENERGY1"], value=stateKinetic)
+        end if
         print *, ""
       end do
 

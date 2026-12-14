@@ -138,6 +138,7 @@ void *openlowdin_aim_h5_doc_create(
 
     if (n_atoms > 0 && atomic_Z && atom_xyz) {
         size_t na = (size_t)n_atoms;
+        if (na > SIZE_MAX / (3u * sizeof(double))) goto fail;
         doc->n_atoms = n_atoms;
         doc->atomic_numbers = (double *)malloc(na * sizeof(double));
         doc->nuclear_charges = (double *)ol_dup_bytes(atomic_Z, na * sizeof(double));
@@ -155,6 +156,8 @@ void *openlowdin_aim_h5_doc_create(
         e_mo_occ && e_mo_energy && e_mo_spin && e_mo_prim_c) {
         size_t np = (size_t)n_e_prims;
         size_t nm = (size_t)n_e_mo;
+        if (np > SIZE_MAX / (3u * sizeof(int32_t)) || nm > SIZE_MAX / 16u ||
+            nm > SIZE_MAX / sizeof(double) / np) goto fail;
         doc->has_electrons = 1;
         doc->n_e_prims = n_e_prims;
         doc->e_ctr0 = (int32_t *)malloc(np * sizeof(int32_t));
@@ -172,11 +175,11 @@ void *openlowdin_aim_h5_doc_create(
             goto fail;
         }
         for (int32_t i = 0; i < n_e_prims; ++i) {
-            int32_t c0 = e_prim_ctr_1based[i] - 1;
-            doc->e_ctr0[i] = (c0 >= 0) ? c0 : 0;
-            doc->e_lx[i] = e_prim_lxyz[3 * i + 0];
-            doc->e_ly[i] = e_prim_lxyz[3 * i + 1];
-            doc->e_lz[i] = e_prim_lxyz[3 * i + 2];
+            if (e_prim_ctr_1based[i] <= 0 || e_prim_ctr_1based[i] > n_atoms) goto fail;
+            doc->e_ctr0[i] = e_prim_ctr_1based[i] - 1;
+            doc->e_lx[i] = e_prim_lxyz[3u * (size_t)i + 0];
+            doc->e_ly[i] = e_prim_lxyz[3u * (size_t)i + 1];
+            doc->e_lz[i] = e_prim_lxyz[3u * (size_t)i + 2];
         }
     }
 
@@ -223,7 +226,9 @@ int32_t openlowdin_aim_h5_doc_add_species(
     if (!doc || n_prims <= 0 || !prim_xyz || !prim_lxyz || !prim_exp) return -1;
 
     if (doc->n_species >= doc->cap_species) {
+        if (doc->cap_species > INT32_MAX / 2) return -2;
         int32_t new_cap = (doc->cap_species > 0) ? doc->cap_species * 2 : 8;
+        if ((size_t)new_cap > SIZE_MAX / sizeof(ol_species_rec)) return -2;
         ol_species_rec *arr = (ol_species_rec *)realloc(
             doc->species, (size_t)new_cap * sizeof(ol_species_rec));
         if (!arr) return -2;
@@ -242,6 +247,7 @@ int32_t openlowdin_aim_h5_doc_add_species(
     sp->n_prims = n_prims;
 
     size_t np = (size_t)n_prims;
+    if (np > SIZE_MAX / (3u * sizeof(double))) goto fail_sp;
     sp->coord_bohr = (double *)ol_dup_bytes(prim_xyz, 3u * np * sizeof(double));
     sp->lx = (int32_t *)malloc(np * sizeof(int32_t));
     sp->ly = (int32_t *)malloc(np * sizeof(int32_t));
@@ -251,13 +257,14 @@ int32_t openlowdin_aim_h5_doc_add_species(
         goto fail_sp;
     }
     for (int32_t i = 0; i < n_prims; ++i) {
-        sp->lx[i] = prim_lxyz[3 * i + 0];
-        sp->ly[i] = prim_lxyz[3 * i + 1];
-        sp->lz[i] = prim_lxyz[3 * i + 2];
+        sp->lx[i] = prim_lxyz[3u * (size_t)i + 0];
+        sp->ly[i] = prim_lxyz[3u * (size_t)i + 1];
+        sp->lz[i] = prim_lxyz[3u * (size_t)i + 2];
     }
 
     if (n_orb > 0 && mo_occ && mo_prim_c) {
         size_t no = (size_t)n_orb;
+        if (no > SIZE_MAX / sizeof(double) / np) goto fail_sp;
         sp->n_orb = n_orb;
         sp->occ = (double *)ol_dup_bytes(mo_occ, no * sizeof(double));
         sp->orb_coeffs = (double *)ol_dup_bytes(mo_prim_c, no * np * sizeof(double));
@@ -265,12 +272,14 @@ int32_t openlowdin_aim_h5_doc_add_species(
     }
 
     if (has_ea_2rdm && ea_n_e_orb > 0 && ea_n_sp_orb > 0 && gamma_ea) {
-        size_t ne2 = (size_t)ea_n_e_orb * (size_t)ea_n_e_orb;
-        size_t na2 = (size_t)ea_n_sp_orb * (size_t)ea_n_sp_orb;
+        size_t ne = (size_t)ea_n_e_orb, nq = (size_t)ea_n_sp_orb;
+        if (ne > SIZE_MAX / nq) goto fail_sp;
+        size_t pair = ne * nq;
+        if (pair > SIZE_MAX / sizeof(double) / pair) goto fail_sp;
         sp->has_ea_2rdm = 1;
         sp->ea_n_e_orb = ea_n_e_orb;
         sp->ea_n_sp_orb = ea_n_sp_orb;
-        sp->gamma_ea = (double *)ol_dup_bytes(gamma_ea, ne2 * na2 * sizeof(double));
+        sp->gamma_ea = (double *)ol_dup_bytes(gamma_ea, pair * pair * sizeof(double));
         if (!sp->gamma_ea) goto fail_sp;
     }
 

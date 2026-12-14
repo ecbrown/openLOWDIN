@@ -1,0 +1,28 @@
+% Copyright (C) 2026 Eric Brown
+% Full active-space HD+ at 2 bohr, two distinguishable quantum nuclei.
+GEOMETRY
+e-(H) CC-PVDZ 0.000000000000 0.000000000000 -0.529177210903 addParticles=-1 multiplicity=2
+e-(H) CC-PVDZ 0.000000000000 0.000000000000 0.529177210903
+H_1 PROT-SP-ISO 0.000000000000 0.000000000000 -0.529177210903 m=1836.1526734300
+H_2 PROT-SP-ISO 0.000000000000 0.000000000000 0.529177210903 m=3670.4829678800
+END GEOMETRY
+TASKS
+method = "APMO-SA-GASSCF"
+END TASKS
+CONTROL
+readCoefficients=F
+totalEnergyTolerance=1E-12
+integralThreshold=1E-14
+GASSCFNumberOfRoots=2
+GASSCFTargetState=2
+GASSCFStateWeights=0.5,0.5
+GASSCFMaxIterations=5
+CIdiagonalizationMethod="DSYEV"
+END CONTROL
+
+INPUT_GAS
+ species="E-ALPHA" ngas=1 frozenCore=0 gasOrb=10 minOcc=1 maxOcc=1
+ species="E-BETA" ngas=1 frozenCore=0 gasOrb=10 minOcc=0 maxOcc=0
+ species="H_1" ngas=1 frozenCore=0 gasOrb=4 minOcc=1 maxOcc=1
+ species="H_2" ngas=1 frozenCore=0 gasOrb=4 minOcc=1 maxOcc=1
+END INPUT_GAS

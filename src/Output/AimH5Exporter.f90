@@ -13,7 +13,7 @@
 !!******************************************************************************
 
 !>
-!! @brief Canonical 14-group AIM HDF5 v1.10 (.h5 / .aimh5) exporter with
+!! @brief Canonical 14-group AIM HDF5 v1.0 (.aimh5) exporter with
 !!        /multicomponent/species_<s> and ea_2rdm support.
 !!
 module AimH5Exporter_
@@ -239,7 +239,7 @@ contains
       return
     end if
     call AimStateBuilder_getExportPrefix(basePrefix)
-    outPath = trim(basePrefix)//".in.h5"
+    outPath = trim(basePrefix)//".in.aimh5"
     call AimStateBuilder_build(state)
     call AimH5Exporter_writeFile(state, trim(outPath), rc)
     call AimStateBuilder_destroy(state)
@@ -257,15 +257,15 @@ contains
 
     call execute_command_line("mkdir -p '"//trim(adjustl(exportDir))//"'")
     call AimStateBuilder_getExportPrefix(basePrefix)
-    h5Path = trim(adjustl(exportDir))//"/"//trim(basePrefix)//".in.h5"
+    h5Path = trim(adjustl(exportDir))//"/"//trim(basePrefix)//".in.aimh5"
 
     call AimStateBuilder_build(state)
     call AimH5Exporter_writeFile(state, trim(h5Path), rc)
     call AimStateBuilder_destroy(state)
     if (rc == 0) then
-      write (*, "(A,A)") " [AIM-H5-1.10] Exported: ", trim(h5Path)
+      write (*, "(A,A)") " [AIM-H5-1.0] Exported: ", trim(h5Path)
     else
-      write (*, "(A,A,A,I0)") " [AIM-H5-1.10] Export failed for ", trim(h5Path), " rc=", rc
+      write (*, "(A,A,A,I0)") " [AIM-H5-1.0] Export failed for ", trim(h5Path), " rc=", rc
     end if
   end subroutine AimH5Exporter_autoExportFromEnv
 

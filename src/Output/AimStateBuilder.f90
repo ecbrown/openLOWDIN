@@ -313,10 +313,11 @@ contains
     integer :: nRootsGas, targetGas, iterGas, gSpID, nOg, nCoreG, nActG, nVirtG, nGASG
     logical :: hasWfn, hasCI, hasGasscf, convGas
     character(100) :: ciFile
+    character(64) :: rootLabel
     character(50) :: arguments(2), spName, auxStr
     type(Matrix) :: coeffMat, noMat
     type(Vector) :: evalVec, occVec
-    real(8) :: totalE, virial, eSAGas, virGas
+    real(8) :: totalE, virial, eSAGas, virGas, kineticGas
     real(8), allocatable :: occTmp(:), eneTmp(:), cTmp(:, :), primXYZ(:, :)
     real(8), allocatable :: cA_prim(:, :), cB_prim(:, :), occA(:), occB(:), eneA(:), eneB(:)
     integer, allocatable :: typA(:), lxyzA(:, :), spMap(:)
@@ -325,7 +326,7 @@ contains
 
     !! Optional GASSCF checkpoint storage
     integer, allocatable :: gNOrb(:), gNCore(:), gNAct(:), gNVirt(:), gNGAS(:)
-    real(8), allocatable :: gC(:, :, :), gRdm1(:, :, :), gNoRot(:, :, :)
+    real(8), allocatable :: gC(:, :, :), gRdm1(:, :, :), gNoRot(:, :, :), gOcc(:, :)
     logical, allocatable :: gHasAct(:)
     type(InterRDMBox), allocatable :: gInter(:, :)
     real(8), allocatable :: wtsGas(:), evalsGas(:)
@@ -348,9 +349,11 @@ contains
 
     if (hasGasscf) then
       state%model = "APMO-SA-GASSCF"
-      state%xcTier = 1
-      state%pairDensityUnavailable = .false.
-      state%noExchange = .false.
+      ! The checkpoint exports electron-nuclear pairs separately. It does
+      ! not carry the selected root's complete electronic two-body density.
+      state%xcTier = 5
+      state%pairDensityUnavailable = .true.
+      state%noExchange = .true.
     else if (hasCI) then
       state%model = "APMO-"//trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL)
       state%xcTier = 5
@@ -402,12 +405,15 @@ contains
       gasUnit = 31
       open (unit=gasUnit, file="lowdin.gasscf", status="old", form="unformatted")
       read (gasUnit) i, nRootsGas, targetGas, iterGas, convGas
+      write (rootLabel, '(" [GASSCF root ",I0,", ",A,"]")') targetGas, &
+        trim(merge("converged    ", "unconverged  ", convGas))
+      state%title = trim(state%title(:len(state%title) - len_trim(rootLabel)))//trim(rootLabel)
       read (gasUnit) eSAGas, virGas
       allocate (wtsGas(nRootsGas), evalsGas(nRootsGas))
       read (gasUnit) wtsGas
       read (gasUnit) evalsGas
       state%totalEnergy = evalsGas(targetGas)
-      state%virialRatio = virGas
+      kineticGas = 0.0_8
 
       maxNOrb = 1
       do s = 1, nSp
@@ -415,7 +421,7 @@ contains
       end do
       allocate (gNOrb(nSp), gNCore(nSp), gNAct(nSp), gNVirt(nSp), gNGAS(nSp), gHasAct(nSp))
       allocate (gC(maxNOrb, maxNOrb, nSp), gRdm1(maxNOrb, maxNOrb, nSp), gNoRot(maxNOrb, maxNOrb, nSp))
-      allocate (gInter(nSp, nSp))
+      allocate (gInter(nSp, nSp), gOcc(maxNOrb, nSp))
       gC = 0.0_8; gRdm1 = 0.0_8; gNoRot = 0.0_8; gHasAct = .false.
 
       do s = 1, nSp
@@ -437,6 +443,14 @@ contains
         allocate (eig(nOg), vec(nOg, nOg), work(max(1, 3*nOg - 1)))
         vec = gRdm1(1:nOg, 1:nOg, s)
         call dsyev("V", "U", nOg, vec, nOg, eig, work, size(work), info)
+        if (info /= 0) call Exception_stopError("Cannot diagonalize the target-state density", "AimStateBuilder_build")
+        gOcc(1:nOg, s) = eig(nOg:1:-1)
+        arguments(1) = "KINETIC"
+        arguments(2) = MolecularSystem_getNameOfSpecies(s)
+        coeffMat = Matrix_getFromFile(unit=wfnUnit, rows=int(nOg, 8), columns=int(nOg, 8), binary=.true., arguments=arguments)
+        kineticGas = kineticGas + sum(coeffMat%values * matmul(gC(1:nOg, 1:nOg, s), &
+          matmul(gRdm1(1:nOg, 1:nOg, s), transpose(gC(1:nOg, 1:nOg, s)))))
+        call Matrix_destructor(coeffMat)
         do j = 1, nOg
           gNoRot(1:nOg, j, s) = vec(1:nOg, nOg - j + 1)
         end do
@@ -454,6 +468,8 @@ contains
           end if
         end do
       end do
+      if (kineticGas <= 0.0_8) call Exception_stopError("Nonpositive target kinetic energy", "AimStateBuilder_build")
+      state%virialRatio = 1.0_8 - state%totalEnergy/kineticGas
       close (gasUnit)
       deallocate (wtsGas, evalsGas)
     end if
@@ -461,6 +477,19 @@ contains
     if (hasCI) then
       ciUnit = 29
       open (unit=ciUnit, file=trim(ciFile), status="old", form="formatted")
+      if (.not. hasGasscf) then
+        call Vector_getFromFile(unit=ciUnit, arguments=["CITOTALENERGY1"], value=state%totalEnergy)
+        block
+          real(8) :: kinetic
+          call Vector_getFromFile(unit=ciUnit, arguments=["CIKINETICENERGY1"], value=kinetic)
+          if (.not. (kinetic > 0.0_8)) then
+            call Exception_stopError("Nonpositive CI kinetic energy for AIM export", "AimStateBuilder_build")
+          end if
+          state%virialRatio = 1.0_8 - state%totalEnergy/kinetic
+        end block
+      end if
+    else if (.not. hasGasscf .and. trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) /= "NONE") then
+      call Exception_stopError("CI density checkpoint missing for AIM export", "AimStateBuilder_build")
     end if
 
     !! 2. Electronic species identification and unrolling
@@ -473,7 +502,7 @@ contains
       nCtr = MolecularSystem_getTotalNumberOfContractions(idE)
       nOcc = MolecularSystem_getOcupationNumber(idE)
       allocate (cTmp(nCtr, nCtr), occTmp(nCtr), eneTmp(nCtr))
-      call aim_load_species_mos(idE, wfnUnit, hasCI, ciUnit, nCtr, nOcc, 2.0_8, cTmp, occTmp, eneTmp)
+      call load_export_mos(idE, nCtr, nOcc, 2.0_8, cTmp, occTmp, eneTmp)
 
       nKeep = 0
       do j = 1, nCtr
@@ -503,7 +532,7 @@ contains
         nCtr = MolecularSystem_getTotalNumberOfContractions(idA)
         nOcc = MolecularSystem_getOcupationNumber(idA)
         allocate (cTmp(nCtr, nCtr), occA(nCtr), eneA(nCtr))
-        call aim_load_species_mos(idA, wfnUnit, hasCI, ciUnit, nCtr, nOcc, 1.0_8, cTmp, occA, eneA)
+        call load_export_mos(idA, nCtr, nOcc, 1.0_8, cTmp, occA, eneA)
         nKeepA = count(occA > 1.0D-12)
         if (nKeepA == 0 .and. nOcc > 0) nKeepA = min(nOcc, nCtr)
         call aim_unfold_species_basis(idA, max(1, nKeepA), cTmp(:, 1:max(1, nKeepA)), nPrimA, &
@@ -517,7 +546,7 @@ contains
         nCtr = MolecularSystem_getTotalNumberOfContractions(idB)
         nOcc = MolecularSystem_getOcupationNumber(idB)
         allocate (cTmp(nCtr, nCtr), occB(nCtr), eneB(nCtr))
-        call aim_load_species_mos(idB, wfnUnit, hasCI, ciUnit, nCtr, nOcc, 1.0_8, cTmp, occB, eneB)
+        call load_export_mos(idB, nCtr, nOcc, 1.0_8, cTmp, occB, eneB)
         nKeepB = count(occB > 1.0D-12)
         if (nKeepB == 0 .and. nOcc > 0) nKeepB = min(nOcc, nCtr)
         if (nPrimA == 0) then
@@ -557,8 +586,10 @@ contains
         state%eMOSpin(nKeepA + 1:state%nEMO) = 2
         state%eMOPrimC(:, nKeepA + 1:state%nEMO) = cB_prim(:, 1:nKeepB)
       end if
-      state%nAlpha = merge(MolecularSystem_getOcupationNumber(idA), 0, idA > 0)
-      state%nBeta = merge(MolecularSystem_getOcupationNumber(idB), 0, idB > 0)
+      state%nAlpha = 0
+      state%nBeta = 0
+      if (idA > 0) state%nAlpha = MolecularSystem_getOcupationNumber(idA)
+      if (idB > 0) state%nBeta = MolecularSystem_getOcupationNumber(idB)
       state%nElectrons = real(state%nAlpha + state%nBeta, 8)
       state%multiplicity = abs(state%nAlpha - state%nBeta) + 1
 
@@ -611,7 +642,7 @@ contains
         nCtr = MolecularSystem_getTotalNumberOfContractions(s)
         nOcc = MolecularSystem_getOcupationNumber(s)
         allocate (cTmp(nCtr, nCtr), occTmp(nCtr), eneTmp(nCtr))
-        call aim_load_species_mos(s, wfnUnit, hasCI, ciUnit, nCtr, nOcc, &
+        call load_export_mos(s, nCtr, nOcc, &
                                   real(MolecularSystem_getLambda(s), 8), cTmp, occTmp, eneTmp)
 
         nKeep = count(occTmp > 1.0D-12)
@@ -636,7 +667,7 @@ contains
     if (hasCI) close (ciUnit)
     close (wfnUnit)
     if (hasGasscf) then
-      deallocate (gNOrb, gNCore, gNAct, gNVirt, gNGAS, gHasAct, gC, gRdm1, gNoRot)
+      deallocate (gNOrb, gNCore, gNAct, gNVirt, gNGAS, gHasAct, gC, gRdm1, gNoRot, gOcc)
       do s = 1, nSp
         do t = s + 1, nSp
           if (allocated(gInter(s, t)%r1)) deallocate (gInter(s, t)%r1)
@@ -644,6 +675,22 @@ contains
       end do
       deallocate (gInter)
     end if
+  contains
+
+    subroutine load_export_mos(id, n, occupied, particlesPerOrb, coeff, occ, ene)
+      integer, intent(in) :: id, n, occupied
+      real(8), intent(in) :: particlesPerOrb
+      real(8), intent(out) :: coeff(n, n), occ(n), ene(n)
+      if (hasGasscf) then
+        if (gNOrb(id) /= n) call Exception_stopError("Inconsistent GASSCF orbital count", "AimStateBuilder_build")
+        coeff = matmul(gC(1:n, 1:n, id), gNoRot(1:n, 1:n, id))
+        occ = gOcc(1:n, id)
+        ene = 0.0_8
+      else
+        call aim_load_species_mos(id, wfnUnit, hasCI, ciUnit, n, occupied, particlesPerOrb, coeff, occ, ene)
+      end if
+    end subroutine load_export_mos
+
   end subroutine AimStateBuilder_build
 
   subroutine aim_load_species_mos(s, wfnUnit, hasCI, ciUnit, nCtr, nOcc, occPerOrb, C_AO, occ, ene)
@@ -653,31 +700,28 @@ contains
     real(8), intent(in) :: occPerOrb
     real(8), intent(out) :: C_AO(nCtr, nCtr), occ(nCtr), ene(nCtr)
 
-    character(50) :: arguments(2), auxStr
-    type(Matrix) :: coeffMat
+    character(50) :: arguments(2)
+    type(Matrix) :: coeffMat, rdm
     type(Vector) :: vecTmp
-    integer :: j
+    real(8), allocatable :: work(:)
+    integer :: j, info
 
     arguments(2) = MolecularSystem_getNameOfSpecies(s)
+    arguments(1) = "COEFFICIENTS"
+    coeffMat = Matrix_getFromFile(unit=wfnUnit, rows=int(nCtr, 8), columns=int(nCtr, 8), &
+                                  binary=.true., arguments=arguments)
     if (hasCI) then
-      auxStr = "1"
-      arguments(1) = "NATURALORBITALS"//trim(adjustl(auxStr))
-      coeffMat = Matrix_getFromFile(unit=ciUnit, rows=int(nCtr, 8), columns=int(nCtr, 8), &
-                                    binary=.false., arguments=arguments)
-      C_AO = coeffMat%values
-      call Matrix_destructor(coeffMat)
-
-      arguments(1) = "OCCUPATIONS"//trim(adjustl(auxStr))
-      call Vector_getFromFile(elementsNum=int(nCtr, 8), unit=ciUnit, arguments=arguments, output=vecTmp)
-      occ = vecTmp%values
-      call Vector_destructor(vecTmp)
+      arguments(1) = "CIMORDM1"
+      rdm = Matrix_getFromFile(unit=ciUnit, rows=int(nCtr, 8), columns=int(nCtr, 8), binary=.false., arguments=arguments)
+      allocate (work(max(1, 3*nCtr - 1)))
+      call dsyev("V", "U", nCtr, rdm%values, nCtr, occ, work, size(work), info)
+      if (info /= 0) call Exception_stopError("CI natural orbital diagonalization failed", "aim_load_species_mos")
+      C_AO = matmul(coeffMat%values, rdm%values(:, nCtr:1:-1))
+      occ = occ(nCtr:1:-1)
       ene = 0.0_8
+      call Matrix_destructor(rdm)
     else
-      arguments(1) = "COEFFICIENTS"
-      coeffMat = Matrix_getFromFile(unit=wfnUnit, rows=int(nCtr, 8), columns=int(nCtr, 8), &
-                                    binary=.true., arguments=arguments)
       C_AO = coeffMat%values
-      call Matrix_destructor(coeffMat)
 
       arguments(1) = "ORBITALS"
       call Vector_getFromFile(elementsNum=int(nCtr, 8), unit=wfnUnit, binary=.true., &
@@ -690,6 +734,7 @@ contains
         occ(j) = occPerOrb
       end do
     end if
+    call Matrix_destructor(coeffMat)
   end subroutine aim_load_species_mos
 
   subroutine aim_build_ea_2rdm_no(sIdx, qs, idA, idB, nEMO, nKeepA, nKeepB, &
@@ -701,15 +746,18 @@ contains
     real(8), intent(in) :: gRdm1(:, :, :), gNoRot(:, :, :)
     type(InterRDMBox), intent(in) :: gInter(:, :)
 
-    integer :: nSpOrb, pairDim, totLen, ePass, eID, eOff, nKeepE
-    integer :: nOe, nOs, nce, ncs, nae, nas, p, q, r, u, i, j, a, b, idx
+    integer :: nSpOrb, ePass, eID, eOff, nKeepE
+    integer(8) :: pairDim, totLen, idx
+    integer :: nOe, nOs, nce, ncs, nae, nas, p, q, r, u, i, j, a, b
     real(8), allocatable :: gMO(:, :, :, :), tmp(:, :, :, :), gNO(:, :, :, :)
     real(8), allocatable :: Ve(:, :), Vs(:, :), M(:, :), N(:, :)
 
     nSpOrb = qs%nOrb
     if (nEMO <= 0 .or. nSpOrb <= 0) return
 
-    pairDim = nEMO*nSpOrb
+    pairDim = int(nEMO,8)*int(nSpOrb,8)
+    if (pairDim > (huge(totLen)/8_8)/pairDim) &
+      call Exception_stopError("Electron-nuclear pair density exceeds addressable storage", "aim_build_ea_2rdm_no")
     totLen = pairDim*pairDim
     allocate (qs%gammaEA(totLen))
     qs%gammaEA = 0.0_8
@@ -778,7 +826,7 @@ contains
         do a = 1, nSpOrb
           do j = 1, nKeepE
             do b = 1, nSpOrb
-              idx = (((eOff + i - 1)*nSpOrb + (a - 1))*pairDim) + ((eOff + j - 1)*nSpOrb + (b - 1)) + 1
+              idx = ((int(eOff + i - 1,8)*nSpOrb + (a - 1))*pairDim) + (int(eOff + j - 1,8)*nSpOrb + (b - 1)) + 1
               qs%gammaEA(idx) = gNO(i, j, a, b)
             end do
           end do

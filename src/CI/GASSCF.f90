@@ -30,10 +30,21 @@ module GASSCF_
   use MolecularSystem_
   use InputCI_
   use InputGAS_
+  use IndexMap_, only: IndexMap_tensorR4ToVectorB
   use ReadTransformedIntegrals_
   use String_
   use omp_lib
   implicit none
+
+  !! The LP64 DSYEV workspace uses 3*nConf - 1 default integers.
+  integer, parameter, private :: GAS_MAX_CONFIGURATIONS = huge(0)/3
+
+  integer, parameter, private :: GAS_BFGS_HISTORY = 8
+  type, private :: GASOrbitalHistory
+    real(8), allocatable :: gradient(:), step(:), steps(:, :), differences(:, :)
+    real(8) :: rho(GAS_BFGS_HISTORY)
+    integer :: count = 0
+  end type GASOrbitalHistory
 
   type, private :: GASSpeciesData
     integer :: speciesID = 0
@@ -42,7 +53,6 @@ module GASSCF_
     character(10) :: statistics = "FERMION"
     logical :: isBoson = .false.
     real(8) :: charge = 0.0_8
-    real(8) :: kappa = -1.0_8
     integer :: nOrb = 0
     integer :: nOcc = 0
     integer :: nCore = 0
@@ -96,7 +106,10 @@ contains
     type(GASSpeciesData), allocatable :: sp(:)
     type(GASInterData), allocatable :: inter(:, :)
     real(8), allocatable :: weights(:), evals(:), Hmat(:, :), ciVecs(:, :)
-    real(8), allocatable :: work(:), kappaMat(:, :), stepU(:, :)
+    real(8), allocatable :: work(:)
+    type(GASOrbitalHistory) :: history
+    real(8) :: predicted
+    logical :: accepted, restoreAccepted
     integer, allocatable :: prodIdx(:, :)
     logical :: converged
 
@@ -113,9 +126,6 @@ contains
     gTol = CONTROL_instance%GASSCF_GRADIENT_TOLERANCE
     levelShift = max(0.0_8, CONTROL_instance%GASSCF_LEVEL_SHIFT)
 
-    allocate (weights(nRoots))
-    call gasscf_init_weights(nRoots, weights)
-
     allocate (sp(nSp))
     allocate (inter(nSp, nSp))
 
@@ -126,7 +136,7 @@ contains
     write (*, *) "======================================================================"
     write (*, *) "               APMO-SA-GASSCF MULTI-COMPONENT SOLVER                  "
     write (*, *) "======================================================================"
-    write (*, "(A,I4,A,I4)") "  Quantum species: ", nSp, "   State-averaged roots: ", nRoots
+    write (*, "(A,I4,A,I0)") "  Quantum species: ", nSp, "   Requested state-averaged roots: ", nRoots
     do s = 1, nSp
       write (*, "(A,I2,A,A,A,I3,A,I3,A,I3,A,I2)") &
         "   Species ", s, " [", trim(sp(s)%name), "] nOrb=", sp(s)%nOrb, &
@@ -135,13 +145,10 @@ contains
 
     call gasscf_build_strings(nSp, sp, nConf, prodIdx)
     if (nConf < 1) call Exception_stopError("Empty GAS CI configuration space", "GASSCF_main")
-    if (nRoots > nConf) then
-      nRoots = nConf
-      deallocate (weights)
-      allocate (weights(nRoots))
-      call gasscf_init_weights(nRoots, weights)
-      targetRoot = min(targetRoot, nRoots)
-    end if
+    nRoots = min(nRoots, nConf)
+    targetRoot = min(targetRoot, nRoots)
+    allocate (weights(nRoots))
+    call gasscf_init_weights(nRoots, weights)
 
     write (*, "(A,I10)") "  Total APMO-GAS CI configurations: ", nConf
     write (*, *) "----------------------------------------------------------------------"
@@ -156,8 +163,11 @@ contains
     converged = .false.
     eSAPrev = 0.0_8
 
-    do iter = 1, maxIter
-      call gasscf_update_integrals(nSp, sp, inter)
+    iter = 0
+    restoreAccepted = .false.
+    do
+      if (.not. restoreAccepted) iter = iter + 1
+      call gasscf_update_one_body(nSp, sp)
       call gasscf_build_effective_core(nSp, sp, inter, vnn, eCore)
       call gasscf_build_hamiltonian(nSp, sp, inter, nConf, prodIdx, eCore, Hmat)
 
@@ -180,26 +190,35 @@ contains
       end if
       write (*, "(I6,F22.12,ES18.6,ES18.6)") iter, eSA, dE, maxGrad
 
-      if (iter > 1 .and. abs(dE) <= eTol .and. maxGrad <= gTol) then
+      if (restoreAccepted) exit
+      accepted = .true.
+      if (allocated(history%step)) then
+        ! The packed skew matrix stores both members of each (p,q) pair.
+        predicted = 0.5_8*dot_product(history%gradient, history%step)
+        accepted = dE <= 1.0e-4_8*predicted + 32.0_8*epsilon(eSA)*max(1.0_8, abs(eSA))
+      end if
+      if (accepted .and. iter > 1 .and. abs(dE) <= eTol .and. maxGrad <= gTol) then
         converged = .true.
         exit
       end if
 
-      eSAPrev = eSA
-
-      !! Apply non-redundant orbital rotation step per species
-      do s = 1, nSp
-        if (sp(s)%nOrb <= 1) cycle
-        allocate (kappaMat(sp(s)%nOrb, sp(s)%nOrb))
-        allocate (stepU(sp(s)%nOrb, sp(s)%nOrb))
-        call gasscf_compute_orbital_step(s, nSp, sp, inter, levelShift, kappaMat)
-        call gasscf_skew_exp(sp(s)%nOrb, kappaMat, stepU)
-        sp(s)%U = matmul(sp(s)%U, stepU)
-        call gasscf_orthonormalize(sp(s)%nOrb, sp(s)%U)
-        sp(s)%C = matmul(sp(s)%C0, sp(s)%U)
-        call gasscf_transform_g4_step(nSp, sp, inter, s, stepU)
-        deallocate (kappaMat, stepU)
-      end do
+      if (iter == maxIter) then
+        if (accepted) exit
+        ! Rebuild the checkpoint's CI vectors and densities at the last
+        ! accepted orbitals without taking another optimization step.
+        call gasscf_rotate_orbitals(nSp, sp, inter, -history%step)
+        restoreAccepted = .true.
+        cycle
+      end if
+      if (accepted) then
+        eSAPrev = eSA
+        call gasscf_bfgs_step(nSp, sp, inter, levelShift, history)
+        call gasscf_rotate_orbitals(nSp, sp, inter, history%step)
+      else
+        ! exp(K) exp(-K/2) = exp(K/2) from the last accepted point.
+        history%step = 0.5_8*history%step
+        call gasscf_rotate_orbitals(nSp, sp, inter, -history%step)
+      end if
     end do
 
     write (*, *) "----------------------------------------------------------------------"
@@ -228,18 +247,12 @@ contains
     implicit none
     integer, intent(in) :: nRoots
     real(8), intent(out) :: weights(nRoots)
-    integer :: i
+    integer :: nProvided
     real(8) :: wsum
 
-    wsum = 0.0_8
-    do i = 1, nRoots
-      if (i <= size(CONTROL_instance%GASSCF_STATE_WEIGHTS) .and. &
-          CONTROL_instance%GASSCF_STATE_WEIGHTS(i) >= 0.0_8) then
-        weights(i) = CONTROL_instance%GASSCF_STATE_WEIGHTS(i)
-      else
-        weights(i) = -1.0_8
-      end if
-    end do
+    weights = -1.0_8
+    nProvided = min(nRoots, size(CONTROL_instance%GASSCF_STATE_WEIGHTS))
+    weights(1:nProvided) = CONTROL_instance%GASSCF_STATE_WEIGHTS(1:nProvided)
 
     if (any(weights < 0.0_8)) then
       weights = 1.0_8/real(nRoots, 8)
@@ -263,10 +276,10 @@ contains
     type(GASInterData), intent(inout) :: inter(nSp, nSp)
     real(8), intent(out) :: vnn
 
-    integer :: s, t, p, q, r, u, k2t, wfnUnit, nO, pq, rs, idx
+    integer :: s, t, p, q, r, u, wfnUnit, nO
+    integer(8) :: idx
     character(50) :: wfnFile, arguments(2)
     type(Matrix) :: matTmp, fcMat
-    integer, allocatable :: pairIdx(:, :)
 
     wfnFile = "lowdin.wfn"
     wfnUnit = 20
@@ -285,7 +298,6 @@ contains
       sp(s)%statistics = trim(MolecularSystem_instance%species(s)%statistics)
       sp(s)%isBoson = (trim(String_getUppercase(sp(s)%statistics)) == "BOSON")
       sp(s)%charge = MolecularSystem_getCharge(s)
-      sp(s)%kappa = MolecularSystem_getKappa(s)
       sp(s)%nOrb = MolecularSystem_getTotalNumberOfContractions(s)
       sp(s)%nOcc = MolecularSystem_getOcupationNumber(s)
       nO = sp(s)%nOrb
@@ -318,19 +330,11 @@ contains
       nO = sp(s)%nOrb
       call ReadTransformedIntegrals_readOneSpecies(s, fcMat)
       sp(s)%g4 = 0.0_8
-      allocate (pairIdx(nO, nO))
-      call gasscf_fill_pair_map(nO, pairIdx)
       do p = 1, nO
         do q = p, nO
-          pq = pairIdx(p, q)
           do r = 1, nO
             do u = r, nO
-              rs = pairIdx(r, u)
-              if (pq <= rs) then
-                idx = (pq - 1)*(nO*(nO + 1))/2 - ((pq - 1)*(pq - 2))/2 + (rs - pq + 1)
-              else
-                idx = (rs - 1)*(nO*(nO + 1))/2 - ((rs - 1)*(rs - 2))/2 + (pq - rs + 1)
-              end if
+              idx = IndexMap_tensorR4ToVectorB(int(p,8), int(q,8), int(r,8), int(u,8), int(nO,8))
               sp(s)%g4(p, q, r, u) = fcMat%values(idx, 1)*(sp(s)%charge*sp(s)%charge)
               sp(s)%g4(q, p, r, u) = sp(s)%g4(p, q, r, u)
               sp(s)%g4(p, q, u, r) = sp(s)%g4(p, q, r, u)
@@ -339,7 +343,6 @@ contains
           end do
         end do
       end do
-      deallocate (pairIdx)
       call Matrix_destructor(fcMat)
     end do
 
@@ -348,14 +351,12 @@ contains
         allocate (inter(s, t)%g4(sp(s)%nOrb, sp(s)%nOrb, sp(t)%nOrb, sp(t)%nOrb))
         inter(s, t)%g4 = 0.0_8
         call ReadTransformedIntegrals_readTwoSpecies(s, t, fcMat)
-        k2t = (sp(t)%nOrb*(sp(t)%nOrb + 1))/2
         do p = 1, sp(s)%nOrb
           do q = p, sp(s)%nOrb
-            pq = gasscf_sym_pair(p, q)
             do r = 1, sp(t)%nOrb
               do u = r, sp(t)%nOrb
-                rs = gasscf_sym_pair(r, u)
-                idx = k2t*(pq - 1) + rs
+                idx = IndexMap_tensorR4ToVectorB(int(p,8), int(q,8), int(r,8), int(u,8), &
+                                                 int(sp(s)%nOrb,8), int(sp(t)%nOrb,8))
                 inter(s, t)%g4(p, q, r, u) = fcMat%values(idx, 1)*(sp(s)%charge*sp(t)%charge)
                 inter(s, t)%g4(q, p, r, u) = inter(s, t)%g4(p, q, r, u)
                 inter(s, t)%g4(p, q, u, r) = inter(s, t)%g4(p, q, r, u)
@@ -369,33 +370,6 @@ contains
     end do
   end subroutine gasscf_load_reference
 
-  integer pure function gasscf_sym_pair(i, j)
-    implicit none
-    integer, intent(in) :: i, j
-    integer :: a, b
-    if (i >= j) then
-      a = i; b = j
-    else
-      a = j; b = i
-    end if
-    gasscf_sym_pair = (a*(a - 1))/2 + b
-  end function gasscf_sym_pair
-
-  subroutine gasscf_fill_pair_map(n, pairIdx)
-    implicit none
-    integer, intent(in) :: n
-    integer, intent(out) :: pairIdx(n, n)
-    integer :: a, b, c
-    c = 0
-    do a = 1, n
-      do b = a, n
-        c = c + 1
-        pairIdx(a, b) = c
-        pairIdx(b, a) = c
-      end do
-    end do
-  end subroutine gasscf_fill_pair_map
-
   !!---------------------------------------------------------------------------
   !! Configure per-species GAS subspaces (1..8) and orbital subspace IDs
   !!---------------------------------------------------------------------------
@@ -404,21 +378,33 @@ contains
     integer, intent(in) :: nSp
     type(GASSpeciesData), intent(inout) :: sp(nSp)
 
-    integer :: s, g, p, idx, nActSum
+    integer :: s, g, p, idx, nGAS
+    integer(8) :: nActSum
 
     do s = 1, nSp
-      sp(s)%nGAS = max(1, min(GASSCF_MAX_SPACES, InputGAS_Instance(s)%ngas))
-      sp(s)%nCore = max(0, min(sp(s)%nOcc, InputGAS_Instance(s)%frozenCore))
+      nGAS = InputGAS_Instance(s)%ngas
+      if (nGAS < 1 .or. nGAS > GASSCF_MAX_SPACES) then
+        call Exception_stopError("Invalid number of GAS subspaces for "//trim(sp(s)%name), "gasscf_setup_subspaces")
+      end if
+      sp(s)%nGAS = nGAS
+      sp(s)%nCore = InputGAS_Instance(s)%frozenCore
+      if (sp(s)%nCore < 0 .or. sp(s)%nCore > min(sp(s)%nOcc, sp(s)%nOrb)) then
+        call Exception_stopError("Invalid frozen core size for "//trim(sp(s)%name), "gasscf_setup_subspaces")
+      end if
       sp(s)%nActPart = sp(s)%nOcc - sp(s)%nCore
       sp(s)%gasOrb = InputGAS_Instance(s)%gasOrb
       sp(s)%minOcc = InputGAS_Instance(s)%minOcc
       sp(s)%maxOcc = InputGAS_Instance(s)%maxOcc
 
-      nActSum = sum(sp(s)%gasOrb(1:sp(s)%nGAS))
+      if (any(sp(s)%gasOrb(1:nGAS) < 0) .or. any(sp(s)%minOcc(1:nGAS) < 0) .or. &
+          any(sp(s)%maxOcc(1:nGAS) < sp(s)%minOcc(1:nGAS))) then
+        call Exception_stopError("Invalid GAS orbital or occupation limits for "//trim(sp(s)%name), "gasscf_setup_subspaces")
+      end if
+      nActSum = sum(int(sp(s)%gasOrb(1:nGAS), 8))
       if (sp(s)%nCore + nActSum > sp(s)%nOrb) then
         call Exception_stopError("GAS orbitals exceed basis size for "//trim(sp(s)%name), "gasscf_setup_subspaces")
       end if
-      sp(s)%nAct = nActSum
+      sp(s)%nAct = int(nActSum)
       sp(s)%nVirt = sp(s)%nOrb - sp(s)%nCore - sp(s)%nAct
 
       allocate (sp(s)%subspaceID(sp(s)%nOrb))
@@ -459,6 +445,9 @@ contains
 
     do s = 1, nSp
       if (sp(s)%nAct == 0) then
+        if (sp(s)%nActPart /= 0 .or. any(sp(s)%minOcc(1:sp(s)%nGAS) > 0)) then
+          call Exception_stopError("Empty GAS CI space for "//trim(sp(s)%name), "gasscf_build_strings")
+        end if
         sp(s)%nStrings = 1
         allocate (sp(s)%stringsOcc(1, 1))
         sp(s)%stringsOcc(1, 1) = 0
@@ -473,6 +462,9 @@ contains
       sp(s)%nStrings = 0
       curOcc = 0
       call gasscf_gen_strings_rec(sp(s), 1, 0, gasOfOrb, curOcc, tmpStrings, cap)
+      if (sp(s)%nStrings == 0) then
+        call Exception_stopError("Empty GAS CI space for "//trim(sp(s)%name), "gasscf_build_strings")
+      end if
 
       allocate (sp(s)%stringsOcc(sp(s)%nAct, sp(s)%nStrings))
       sp(s)%stringsOcc(:, :) = tmpStrings(:, 1:sp(s)%nStrings)
@@ -481,7 +473,10 @@ contains
 
     nConf = 1
     do s = 1, nSp
-      nConf = nConf*max(1, sp(s)%nStrings)
+      if (nConf > GAS_MAX_CONFIGURATIONS/sp(s)%nStrings) then
+        call Exception_stopError("GAS CI product exceeds LAPACK workspace range", "gasscf_build_strings")
+      end if
+      nConf = nConf*sp(s)%nStrings
     end do
     allocate (prodIdx(nSp, nConf))
 
@@ -516,17 +511,27 @@ contains
     integer, intent(inout) :: curOcc(spS%nAct), cap
     integer, allocatable, intent(inout) :: buf(:, :)
 
-    integer :: maxHere, nVal, g, newOcc, remOrbs
+    integer :: maxHere, nVal, g, newOcc, remOrbs, newCap
     integer, allocatable :: nextBuf(:, :)
 
     if (pos > spS%nAct) then
       if (occSoFar == spS%nActPart) then
+        !! Empty GAS blocks still constrain the cumulative particle count.
+        do g = 1, spS%nGAS
+          if (spS%gasOrb(g) /= 0) cycle
+          nVal = sum(curOcc(1:sum(spS%gasOrb(1:g))))
+          if (nVal < spS%minOcc(g) .or. nVal > spS%maxOcc(g)) return
+        end do
+        if (spS%nStrings >= GAS_MAX_CONFIGURATIONS) then
+          call Exception_stopError("GAS string count exceeds LAPACK workspace range", "gasscf_gen_strings_rec")
+        end if
         spS%nStrings = spS%nStrings + 1
         if (spS%nStrings > cap) then
-          allocate (nextBuf(spS%nAct, cap*2))
+          newCap = min(GAS_MAX_CONFIGURATIONS, cap*2)
+          allocate (nextBuf(spS%nAct, newCap))
           nextBuf(:, 1:cap) = buf(:, 1:cap)
           call move_alloc(nextBuf, buf)
-          cap = cap*2
+          cap = newCap
         end if
         buf(:, spS%nStrings) = curOcc
       end if
@@ -545,7 +550,7 @@ contains
       if (newOcc > spS%maxOcc(g)) cycle
 
       remOrbs = spS%nAct - pos
-      if (.not. spS%isBoson .and. newOcc + remOrbs < spS%nActPart) cycle
+      if (.not. spS%isBoson .and. spS%nActPart - newOcc > remOrbs) cycle
 
       !! Enforce cumulative GAS bounds at the end of each GAS subspace
       if (pos == spS%nAct) then
@@ -562,35 +567,16 @@ contains
   !!---------------------------------------------------------------------------
   !! Rotate MO integrals into current orbital basis C = C0 * U
   !!---------------------------------------------------------------------------
-  subroutine gasscf_update_integrals(nSp, sp, inter)
-    implicit none
+  subroutine gasscf_update_one_body(nSp, sp)
     integer, intent(in) :: nSp
     type(GASSpeciesData), intent(inout) :: sp(nSp)
-    type(GASInterData), intent(inout) :: inter(nSp, nSp)
+    integer :: s
 
-    integer :: s, t, p, q, r, u, nO, nOt
-    real(8), allocatable :: g0(:, :, :, :), tmp(:, :, :, :), M(:, :), Ut(:, :)
-
+    ! Two-body integrals are rotated incrementally with the orbitals.
     do s = 1, nSp
-      nO = sp(s)%nOrb
       sp(s)%hMO = matmul(transpose(sp(s)%C), matmul(sp(s)%hAO, sp(s)%C))
-
-      !! Re-transform from g4 in current U? Store step-by-step via g0 or transform incrementally:
-      !! Note: sp(s)%g4 was loaded in C0; we update incremental step or keep C0?
-      !! Wait: if we transform g4 in-place only on step, or keep U relative to last transform:
-      !! Let's keep U cumulative and reload g4? No, reloading from disk is slow; instead,
-      !! we can keep g4 in C0? Even simpler: transform sp(s)%g4 by stepU each iteration, OR
-      !! store g4_0! Wait: g4_0 is not stored above; let's check: updating sp(s)%g4 by stepU
-      !! would accumulate floating-point drift? Actually U is orthogonal to 1e-15, OR
-      !! we can keep g4_0 inside GASSpeciesData? Let's just use step transformation? No,
-      !! we don't have stepU inside update_integrals unless we store g4_0 OR update in step!
-      !! Wait: let's add incremental transform helper called only when U changes, OR store g4_0!
-      !! Wait: on iter=1, U = I, so sp(s)%g4 IS exact! If we transform by stepU right after stepU
-      !! is computed, there is zero duplicate memory! Let's verify: stepU is orthogonal (orthonormalized),
-      !! so g4 <- stepU^T g4 stepU matches C = C0 * U to 1e-14! Even better: let's apply
-      !! stepU inside the macro loop right where stepU is formed, and keep update_integrals for hMO!
     end do
-  end subroutine gasscf_update_integrals
+  end subroutine gasscf_update_one_body
 
   subroutine gasscf_transform_g4_step(nSp, sp, inter, sIdx, stepU)
     implicit none
@@ -664,17 +650,13 @@ contains
 
     eCore = vnn
     do s = 1, nSp
-      exchFactor = 0.0_8
-      if (.not. sp(s)%isBoson) exchFactor = sp(s)%kappa
+      exchFactor = merge(1.0_8, -1.0_8, sp(s)%isBoson)
 
       do c = 1, sp(s)%nCore
         eCore = eCore + sp(s)%hMO(c, c)
         do d = c + 1, sp(s)%nCore
           eCore = eCore + sp(s)%g4(c, c, d, d) + exchFactor*sp(s)%g4(c, d, d, c)
         end do
-        if (sp(s)%isBoson) then
-          eCore = eCore + 0.5_8*sp(s)%g4(c, c, c, c)
-        end if
         do t = s + 1, nSp
           do d = 1, sp(t)%nCore
             eCore = eCore + inter(s, t)%g4(c, c, d, d)
@@ -762,7 +744,7 @@ contains
       p1 = cre(1)
       q1 = ann(1)
       if (spS%isBoson) then
-        phase = sqrt(real(occB(q1)*(occB(p1) + 1), 8))
+        phase = sqrt(real(occB(q1), 8)*(real(occB(p1), 8) + 1))
       else
         parity = 0
         do r = min(p1, q1) + 1, max(p1, q1) - 1
@@ -775,13 +757,13 @@ contains
       q1 = ann(1); q2 = ann(2)
       if (spS%isBoson) then
         if (p1 == p2 .and. q1 == q2) then
-          phase = sqrt(real(occB(q1)*(occB(q1) - 1)*(occB(p1) + 1)*(occB(p1) + 2), 8))
+          phase = sqrt(real(occB(q1), 8)*(real(occB(q1), 8) - 1)*(real(occB(p1), 8) + 1)*(real(occB(p1), 8) + 2))
         else if (p1 == p2) then
-          phase = sqrt(real(occB(q1)*occB(q2)*(occB(p1) + 1)*(occB(p1) + 2), 8))
+          phase = sqrt(real(occB(q1), 8)*real(occB(q2), 8)*(real(occB(p1), 8) + 1)*(real(occB(p1), 8) + 2))
         else if (q1 == q2) then
-          phase = sqrt(real(occB(q1)*(occB(q1) - 1)*(occB(p1) + 1)*(occB(p2) + 1), 8))
+          phase = sqrt(real(occB(q1), 8)*(real(occB(q1), 8) - 1)*(real(occB(p1), 8) + 1)*(real(occB(p2), 8) + 1))
         else
-          phase = sqrt(real(occB(q1)*occB(q2)*(occB(p1) + 1)*(occB(p2) + 1), 8))
+          phase = sqrt(real(occB(q1), 8)*real(occB(q2), 8)*(real(occB(p1), 8) + 1)*(real(occB(p2), 8) + 1))
         end if
       else
         !! Apply a^+_p1 a^+_p2 a_q2 a_q1 |occB> = phase * |occA>
@@ -844,7 +826,7 @@ contains
               if (d == 0) cycle
               val = val + real(d, 8)*sp(s)%heffAct(p, p)
               if (d > 1) then
-                val = val + 0.5_8*real(d*(d - 1), 8)*sp(s)%g4(sp(s)%nCore + p, sp(s)%nCore + p, sp(s)%nCore + p, sp(s)%nCore + p)
+                val = val + 0.5_8*(real(d, 8)*(d - 1))*sp(s)%g4(sp(s)%nCore + p, sp(s)%nCore + p, sp(s)%nCore + p, sp(s)%nCore + p)
               end if
               do q = p + 1, sp(s)%nAct
                 u = sp(s)%stringsOcc(q, prodIdx(s, a))
@@ -852,16 +834,16 @@ contains
                 gDir = sp(s)%g4(sp(s)%nCore + p, sp(s)%nCore + p, sp(s)%nCore + q, sp(s)%nCore + q)
                 gExch = sp(s)%g4(sp(s)%nCore + p, sp(s)%nCore + q, sp(s)%nCore + q, sp(s)%nCore + p)
                 if (sp(s)%isBoson) then
-                  val = val + real(d*u, 8)*(gDir + gExch)
+                  val = val + (real(d, 8)*u)*(gDir + gExch)
                 else
-                  val = val + real(d*u, 8)*(gDir - gExch)
+                  val = val + (real(d, 8)*u)*(gDir - gExch)
                 end if
               end do
               do t = s + 1, nSp
                 do q = 1, sp(t)%nAct
                   u = sp(t)%stringsOcc(q, prodIdx(t, a))
                   if (u == 0) cycle
-                  val = val + real(d*u, 8)*inter(s, t)%g4(sp(s)%nCore + p, sp(s)%nCore + p, sp(t)%nCore + q, sp(t)%nCore + q)
+                  val = val + (real(d, 8)*u)*inter(s, t)%g4(sp(s)%nCore + p, sp(s)%nCore + p, sp(t)%nCore + q, sp(t)%nCore + q)
                 end do
               end do
             end do
@@ -884,6 +866,8 @@ contains
             gDir = sp(s1Idx)%g4(sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + q, sp(s1Idx)%nCore + u, sp(s1Idx)%nCore + u)
             gExch = sp(s1Idx)%g4(sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + u, sp(s1Idx)%nCore + u, sp(s1Idx)%nCore + q)
             if (sp(s1Idx)%isBoson) then
+              !! Equal creation or annihilation indices have one distinct permutation.
+              if (u == p .or. u == q) gExch = 0.0_8
               val = val + real(d, 8)*(gDir + gExch)
             else
               val = val + real(d, 8)*(gDir - gExch)
@@ -1020,23 +1004,23 @@ contains
                   (ciVecs(a, root)*ciVecs(a, root))*real(d, 8)
               end do
               if (d > 1) then
-                sp(s)%rdm2Act(p, p, p, p) = sp(s)%rdm2Act(p, p, p, p) + wDen*real(d*(d - 1), 8)
+                sp(s)%rdm2Act(p, p, p, p) = sp(s)%rdm2Act(p, p, p, p) + wDen*(real(d, 8)*(d - 1))
               end if
               do q = p + 1, sp(s)%nAct
                 du = sp(s)%stringsOcc(q, prodIdx(s, a))
                 if (du == 0) cycle
-                sp(s)%rdm2Act(p, p, q, q) = sp(s)%rdm2Act(p, p, q, q) + wDen*real(d*du, 8)
-                sp(s)%rdm2Act(q, q, p, p) = sp(s)%rdm2Act(q, q, p, p) + wDen*real(d*du, 8)
+                sp(s)%rdm2Act(p, p, q, q) = sp(s)%rdm2Act(p, p, q, q) + wDen*(real(d, 8)*du)
+                sp(s)%rdm2Act(q, q, p, p) = sp(s)%rdm2Act(q, q, p, p) + wDen*(real(d, 8)*du)
                 pf = merge(1.0_8, -1.0_8, sp(s)%isBoson)
-                sp(s)%rdm2Act(p, q, q, p) = sp(s)%rdm2Act(p, q, q, p) + pf*wDen*real(d*du, 8)
-                sp(s)%rdm2Act(q, p, p, q) = sp(s)%rdm2Act(q, p, p, q) + pf*wDen*real(d*du, 8)
+                sp(s)%rdm2Act(p, q, q, p) = sp(s)%rdm2Act(p, q, q, p) + pf*wDen*(real(d, 8)*du)
+                sp(s)%rdm2Act(q, p, p, q) = sp(s)%rdm2Act(q, p, p, q) + pf*wDen*(real(d, 8)*du)
               end do
               do t = s + 1, nSp
                 do q = 1, sp(t)%nAct
                   du = sp(t)%stringsOcc(q, prodIdx(t, a))
                   if (du == 0) cycle
-                  inter(s, t)%rdm2ActSA(p, p, q, q) = inter(s, t)%rdm2ActSA(p, p, q, q) + wDen*real(d*du, 8)
-                  inter(s, t)%rdm2ActR1(p, p, q, q) = inter(s, t)%rdm2ActR1(p, p, q, q) + wR1*real(d*du, 8)
+                  inter(s, t)%rdm2ActSA(p, p, q, q) = inter(s, t)%rdm2ActSA(p, p, q, q) + wDen*(real(d, 8)*du)
+                  inter(s, t)%rdm2ActR1(p, p, q, q) = inter(s, t)%rdm2ActR1(p, p, q, q) + wR1*(real(d, 8)*du)
                 end do
               end do
             end do
@@ -1132,6 +1116,7 @@ contains
     G(q, p, v, u) = G(q, p, v, u) + val
     G(v, u, q, p) = G(v, u, q, p) + val
 
+    if (pf > 0.0_8 .and. (p == u .or. q == v)) return
     G(p, v, u, q) = G(p, v, u, q) + pf*val
     G(u, q, p, v) = G(u, q, p, v) + pf*val
     G(v, p, q, u) = G(v, p, q, u) + pf*val
@@ -1182,6 +1167,8 @@ contains
     pf = merge(1.0_8, -1.0_8, spS%isBoson)
 
     if (p <= nc .and. r <= nc .and. u <= nc .and. v <= nc) then
+      !! Each frozen orbital contains a single particle.
+      if (p == r .and. p == u .and. p == v) return
       if (p == r .and. u == v) val = val + 1.0_8
       if (p == v .and. u == r) val = val + pf
     else if (p <= nc .and. r <= nc .and. u > nc .and. v > nc) then
@@ -1282,7 +1269,8 @@ contains
       do p = 1, nO
         do q = p + 1, nO
           if (sp(s)%subspaceID(p) == sp(s)%subspaceID(q)) cycle
-          gij = 2.0_8*(sp(s)%fockGen(p, q) - sp(s)%fockGen(q, p))
+          !! With C_new = C exp(K), dC_p/dK_pq = -C_q.
+          gij = 2.0_8*(sp(s)%fockGen(q, p) - sp(s)%fockGen(p, q))
           sp(s)%gradOrb(p, q) = gij
           sp(s)%gradOrb(q, p) = -gij
           if (abs(gij) > maxGrad) maxGrad = abs(gij)
@@ -1294,19 +1282,19 @@ contains
   !!---------------------------------------------------------------------------
   !! Diagonal orbital Hessian + level-shifted Newton step kappa_{pq}
   !!---------------------------------------------------------------------------
-  subroutine gasscf_compute_orbital_step(s, nSp, sp, inter, levelShift, kappaMat)
+  subroutine gasscf_inverse_curvature(s, nSp, sp, inter, levelShift, inverseDiag)
     implicit none
     integer, intent(in) :: s, nSp
     type(GASSpeciesData), intent(in) :: sp(nSp)
     type(GASInterData), intent(in) :: inter(nSp, nSp)
     real(8), intent(in) :: levelShift
-    real(8), intent(out) :: kappaMat(sp(s)%nOrb, sp(s)%nOrb)
+    real(8), intent(out) :: inverseDiag(sp(s)%nOrb, sp(s)%nOrb)
 
     integer :: p, q, t, r, nO, nOt
-    real(8) :: fInact(sp(s)%nOrb), hDiag, dP, dQ, stepVal, maxStep, scaleF
+    real(8) :: fInact(sp(s)%nOrb), hDiag, dP, dQ, stepVal
 
     nO = sp(s)%nOrb
-    kappaMat = 0.0_8
+    inverseDiag = 0.0_8
 
     !! Inactive+active effective diagonal Fock estimate for preconditioner
     do p = 1, nO
@@ -1331,28 +1319,115 @@ contains
       end do
     end do
 
-    maxStep = 0.0_8
     do p = 1, nO
       do q = p + 1, nO
         if (sp(s)%subspaceID(p) == sp(s)%subspaceID(q)) cycle
         dP = sp(s)%rdm1SA(p, p)
         dQ = sp(s)%rdm1SA(q, q)
-        hDiag = 2.0_8*((dP - dQ)*(fInact(q) - fInact(p))) + 2.0_8*abs(sp(s)%fockGen(p, p) - sp(s)%fockGen(q, q))
-        if (hDiag < 0.2_8) hDiag = 0.2_8
+        hDiag = 2.0_8*((dP - dQ)*(fInact(q) - fInact(p)))
+        hDiag = max(1e-5_8, abs(hDiag))
         hDiag = hDiag + levelShift
-        stepVal = -sp(s)%gradOrb(p, q)/hDiag
-        kappaMat(p, q) = stepVal
-        kappaMat(q, p) = -stepVal
-        if (abs(stepVal) > maxStep) maxStep = abs(stepVal)
+        stepVal = 1.0_8/hDiag
+        inverseDiag(p, q) = stepVal
+        inverseDiag(q, p) = stepVal
       end do
     end do
 
-    !! Trust-radius clamp to 0.25 rad per macroiteration
-    if (maxStep > 0.25_8) then
-      scaleF = 0.25_8/maxStep
-      kappaMat = kappaMat*scaleF
+  end subroutine gasscf_inverse_curvature
+
+  ! L-BFGS in the non-redundant orbital rotation coordinates. The
+  ! diagonal curvature supplies a positive initial inverse Hessian.
+  subroutine gasscf_bfgs_step(nSp, sp, inter, levelShift, history)
+    integer, intent(in) :: nSp
+    type(GASSpeciesData), intent(in) :: sp(nSp)
+    type(GASInterData), intent(in) :: inter(nSp, nSp)
+    real(8), intent(in) :: levelShift
+    type(GASOrbitalHistory), intent(inout) :: history
+    integer :: s, n, k
+    integer(8) :: first, last, count
+    real(8), allocatable :: grad(:), diagonal(:), work(:), block(:, :)
+    real(8) :: curvature, coefficient(GAS_BFGS_HISTORY), radius
+
+    count = sum(int(sp%nOrb, 8)**2)
+    allocate (grad(count), diagonal(count), work(count))
+    first = 1
+    do s = 1, nSp
+      n = sp(s)%nOrb
+      last = first + int(n, 8)*n - 1
+      allocate (block(n, n))
+      call gasscf_inverse_curvature(s, nSp, sp, inter, levelShift, block)
+      diagonal(first:last) = reshape(block, [int(n, 8)*n])
+      grad(first:last) = reshape(sp(s)%gradOrb, [int(n, 8)*n])
+      deallocate (block)
+      first = last + 1
+    end do
+
+    if (.not. allocated(history%step)) then
+      allocate (history%step(count), history%gradient(count))
+      allocate (history%steps(count, GAS_BFGS_HISTORY), history%differences(count, GAS_BFGS_HISTORY))
+    else
+      work = grad - history%gradient
+      curvature = dot_product(history%step, work)
+      if (curvature > 1.0e-10_8*norm2(history%step)*norm2(work)) then
+        if (history%count == GAS_BFGS_HISTORY) then
+          history%count = history%count - 1
+          history%steps(:, :history%count) = history%steps(:, 2:)
+          history%differences(:, :history%count) = history%differences(:, 2:)
+          history%rho(:history%count) = history%rho(2:)
+        end if
+        history%count = history%count + 1
+        k = history%count
+        history%steps(:, k) = history%step
+        history%differences(:, k) = work
+        history%rho(k) = 1.0_8/curvature
+      else
+        history%count = 0
+      end if
     end if
-  end subroutine gasscf_compute_orbital_step
+
+    work = grad
+    do k = history%count, 1, -1
+      coefficient(k) = history%rho(k)*dot_product(history%steps(:, k), work)
+      work = work - coefficient(k)*history%differences(:, k)
+    end do
+    work = diagonal*work
+    do k = 1, history%count
+      work = work + (coefficient(k) - history%rho(k)*dot_product(history%differences(:, k), work))*history%steps(:, k)
+    end do
+    if (dot_product(grad, work) <= 0.0_8) then
+      history%count = 0
+      work = diagonal*grad
+    end if
+    history%gradient = grad
+    radius = maxval(abs(work))
+    history%step = -work / max(1.0_8, radius/0.20_8)
+  end subroutine gasscf_bfgs_step
+
+  subroutine gasscf_rotate_orbitals(nSp, sp, inter, step)
+    integer, intent(in) :: nSp
+    type(GASSpeciesData), intent(inout) :: sp(nSp)
+    type(GASInterData), intent(inout) :: inter(nSp, nSp)
+    real(8), intent(in) :: step(:)
+    real(8), allocatable :: rotation(:, :)
+    integer :: s, n
+    integer(8) :: first, last
+
+    first = 1
+    do s = 1, nSp
+      n = sp(s)%nOrb
+      last = first + int(n, 8)*n - 1
+      if (any(step(first:last) /= 0.0_8)) then
+        allocate (rotation(n, n))
+        call gasscf_skew_exp(n, reshape(step(first:last), [n,n]), rotation)
+        sp(s)%U = matmul(sp(s)%U, rotation)
+        call gasscf_orthonormalize(n, sp(s)%U)
+        sp(s)%C = matmul(sp(s)%C0, sp(s)%U)
+        call gasscf_transform_g4_step(nSp, sp, inter, s, rotation)
+        deallocate (rotation)
+      end if
+      first = last + 1
+    end do
+  end subroutine gasscf_rotate_orbitals
 
   !!---------------------------------------------------------------------------
   !! Skew-symmetric matrix exponential U = exp(K) via scaling and squaring

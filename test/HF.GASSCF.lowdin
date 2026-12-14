@@ -1,0 +1,39 @@
+% Copyright (C) 2026 Eric Brown
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  APMO-SA-GASSCF Multicomponent State-Averaged GAS Test
+%  HF (electrons + quantum proton H_1)
+%  2 roots (equal 0.5 / 0.5 state weights), N_GAS=2 per species
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+SYSTEM_DESCRIPTION='HF APMO-SA-GASSCF N_GAS=2 2-root test'
+
+GEOMETRY
+	e-(F)   6-31G       0.000000  0.000000  0.916800
+	e-(H)   6-31G       0.000000  0.000000  0.000000
+	F       dirac       0.000000  0.000000  0.916800
+	H_1     Nakai-3-s   0.000000  0.000000  0.000000
+END GEOMETRY
+
+TASKS
+	method = "APMO-SA-GASSCF"
+END TASKS
+
+CONTROL
+	readCoefficients = F
+	totalEnergyTolerance = 1E-10
+	integralThreshold = 1E-14
+	integralsTransformationMethod = "C"
+	CINaturalOrbitals = T
+	CIdiagonalizationMethod = "DSYEV"
+	GASSCFMaxIterations = 512
+	GASSCFMicroMaxIterations = 6
+	GASSCFNumberOfRoots = 2
+	GASSCFTargetState = 1
+	GASSCFStateWeights = 0.5, 0.5
+END CONTROL
+
+INPUT_GAS
+	species="E-ALPHA" ngas=2 frozenCore=1 gasOrb=4,2 minOcc=3,4 maxOcc=4,4
+	species="E-BETA"  ngas=2 frozenCore=1 gasOrb=4,2 minOcc=3,4 maxOcc=4,4
+	species="H_1"     ngas=2 frozenCore=0 gasOrb=1,2 minOcc=0,1 maxOcc=1,1
+END INPUT_GAS

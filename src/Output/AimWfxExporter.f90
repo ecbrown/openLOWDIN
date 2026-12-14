@@ -43,7 +43,8 @@ contains
     type(AimExportState), intent(in) :: state
     character(*), intent(in) :: path
 
-    integer :: unitNo, i, im, ip, s, totalEA
+    integer :: unitNo, i, im, ip, s
+    integer(8) :: pairIndex, totalEA
     character(512) :: tmpPath
 
     tmpPath = trim(path)//".tmp"
@@ -167,13 +168,15 @@ contains
       end do
       write (unitNo, "(A)") "</Primitive Exponents Lx Ly Lz>"
 
-      if (state%pairDensityUnavailable .or. state%xcTier == 1) then
-        !! Electronic e-e pair density unavailable when spin-polarized CI/GASSCF NOs omit spatial <Active 2-RDMs>
-        if (state%nElectrons > 1.0_8 + 1.0D-10) then
-          write (unitNo, "(A)") "<AIM Pair Density Unavailable>"
-          write (unitNo, "(A)") " 1"
-          write (unitNo, "(A)") "</AIM Pair Density Unavailable>"
-        end if
+      if (state%pairDensityUnavailable) then
+        write (unitNo, "(A)") "<AIM Pair Density Unavailable>"
+        write (unitNo, "(A)") " 1"
+        write (unitNo, "(A)") "</AIM Pair Density Unavailable>"
+      end if
+      if (state%noExchange) then
+        write (unitNo, "(A)") "<AIM No Exchange>"
+        write (unitNo, "(A)") " 1"
+        write (unitNo, "(A)") "</AIM No Exchange>"
       end if
     end if
 
@@ -244,12 +247,12 @@ contains
           write (unitNo, "(A)") "</Species Natural Orbital Coefficients>"
 
           if (qs%hasEA2RDM .and. allocated(qs%gammaEA)) then
-            totalEA = size(qs%gammaEA)
+            totalEA = size(qs%gammaEA, kind=8)
             write (unitNo, "(A)") "<Species Electron-Nucleus Pair 2-RDM>"
             write (unitNo, "(2(1X,I0))") qs%eaNEOrb, qs%eaNSpOrb
-            do i = 1, totalEA
-              write (unitNo, "(1X,ES23.15E3)", advance="no") qs%gammaEA(i)
-              if (mod(i, 5) == 0 .or. i == totalEA) write (unitNo, *)
+            do pairIndex = 1, totalEA
+              write (unitNo, "(1X,ES23.15E3)", advance="no") qs%gammaEA(pairIndex)
+              if (mod(pairIndex, 5_8) == 0 .or. pairIndex == totalEA) write (unitNo, *)
             end do
             write (unitNo, "(A)") "</Species Electron-Nucleus Pair 2-RDM>"
           end if

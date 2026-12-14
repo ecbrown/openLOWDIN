@@ -263,6 +263,19 @@ def getEmbeddedHFEnergy(testName):
     output.close()
     return energy
 
+def getGASSCFRootEnergy(testName, state):
+    """Return the requested variational root from a converged GASSCF run."""
+    with open(testName + ".out") as output:
+        text = output.read()
+    if "APMO-SA-GASSCF converged!" not in text:
+        raise ValueError("GASSCF failed to converge")
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[0] == "Root" and fields[1] == str(state) and fields[2:4] == ["E", "="]:
+            return float(fields[4])
+    raise ValueError("Missing GASSCF root " + str(state))
+
+
 def getCIEnergy(testName,state):
     output = open(testName+".out", "r")
     outputRead = output.readlines()

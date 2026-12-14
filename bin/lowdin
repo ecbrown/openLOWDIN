@@ -118,11 +118,22 @@ if [ $extFile="lowdin" ]; then
     nameFile=`echo $nameFile | gawk '{print substr($1,1,length($1)-7)}'`
     bashDecimalSeparator=`echo " " | awk '{printf("%f \n",1.0)}' | $SED "s/[10]//g"`
 
-    if [ $bashDecimalSeparator = "," ]; then
-      grep -v "%" $nameFile.lowdin | grep -v "\!"  |  $SED "/^[ tab]*$/d" | $SED "s/\./\,/g" > $nameFile
-    else
-      grep -v "%" $nameFile.lowdin | grep -v "\!"  |  $SED "/^[ tab]*$/d" | $SED "s/\,/\./g" > $nameFile
-    fi
+    # GAS occupations and state weights are lists in the Fortran namelists.
+    # Preserve the separators while retaining legacy scalar decimal-comma input.
+    gawk '
+      /^[[:space:]]*INPUT_GAS/ { gas=1 }
+      /^[[:space:]]*END[[:space:]]+INPUT_GAS/ { gas=0 }
+      /^[[:space:]]*$/ || /[%!]/ { next }
+      {
+        if (gas || toupper($0) ~ /^[[:space:]]*GASSCFSTATEWEIGHTS[[:space:]]*=/) gsub(/,/, " ")
+        print
+      }' "$nameFile.lowdin" | {
+        if [ "$bashDecimalSeparator" = "," ]; then
+          $SED "s/\./,/g"
+        else
+          $SED "s/,/./g"
+        fi
+      } > "$nameFile"
 
     ###############################################
     # Parse input file
