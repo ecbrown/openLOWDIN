@@ -6,6 +6,9 @@
 
 #ifdef OPENLOWDIN_ENABLE_AIM_DIRECT
 #  include "aim.h"
+#  ifdef _OPENMP
+#    include <omp.h>
+#  endif
 #endif
 
 typedef struct ol_direct_species {
@@ -40,6 +43,10 @@ typedef struct ol_direct_ctx {
     int32_t  n_e_mo;
     double  *e_mo_occ;
     double  *e_mo_coeffs;
+    int32_t  has_e_active_2rdm;
+    int32_t  n_e_active;
+    double  *e_active_rdm1;
+    double  *e_active_rdm2;
     int32_t  n_species;
     int32_t  cap_species;
     ol_direct_species *species;
@@ -51,6 +58,13 @@ static void *ol_d_dup(const void *src, size_t nbytes)
     void *p = malloc(nbytes);
     if (p) memcpy(p, src, nbytes);
     return p;
+}
+
+static int ol_mul_size(size_t a, size_t b, size_t *out)
+{
+    if (!out || (a != 0u && b > SIZE_MAX / a)) return 0;
+    *out = a * b;
+    return 1;
 }
 
 int32_t openlowdin_aim_direct_is_enabled(void)
@@ -73,31 +87,48 @@ void *openlowdin_aim_direct_ctx_create(
     const double *e_prim_exp,
     int32_t n_e_mo,
     const double *e_mo_occ,
-    const double *e_mo_prim_c)
+    const double *e_mo_prim_c,
+    int32_t has_e_active_2rdm,
+    int32_t n_e_active,
+    const double *e_active_rdm1,
+    const double *e_active_rdm2)
 {
     ol_direct_ctx *ctx = (ol_direct_ctx *)calloc(1u, sizeof(ol_direct_ctx));
     if (!ctx) return NULL;
+    if (n_atoms < 0 || n_e_prims < 0 || n_e_mo < 0 || n_e_active < 0) goto fail;
 
-    if (n_atoms > 0 && atomic_Z && atom_xyz) {
-        size_t na = (size_t)n_atoms;
+    if (n_atoms > 0) {
+        size_t xyz_count, z_bytes, xyz_bytes;
+        if (!atomic_Z || !atom_xyz ||
+            !ol_mul_size((size_t)n_atoms, 3u, &xyz_count) ||
+            !ol_mul_size((size_t)n_atoms, sizeof(double), &z_bytes) ||
+            !ol_mul_size(xyz_count, sizeof(double), &xyz_bytes)) goto fail;
         ctx->n_atoms = n_atoms;
-        ctx->atomic_Z = (double *)ol_d_dup(atomic_Z, na * sizeof(double));
-        ctx->atom_xyz = (double *)ol_d_dup(atom_xyz, 3u * na * sizeof(double));
+        ctx->atomic_Z = (double *)ol_d_dup(atomic_Z, z_bytes);
+        ctx->atom_xyz = (double *)ol_d_dup(atom_xyz, xyz_bytes);
         if (!ctx->atomic_Z || !ctx->atom_xyz) goto fail;
     }
 
-    if (has_electrons && n_e_prims > 0 && n_e_mo > 0 &&
-        e_prim_ctr_1based && e_prim_lxyz && e_prim_exp && e_mo_occ && e_mo_prim_c) {
-        size_t np = (size_t)n_e_prims;
-        size_t nm = (size_t)n_e_mo;
+    if (has_electrons) {
+        size_t lxyz_count, mo_coeff_count;
+        size_t ctr_bytes, lxyz_bytes, exp_bytes, occ_bytes, coeff_bytes;
+        if (n_e_prims <= 0 || n_e_mo <= 0 || !e_prim_ctr_1based || !e_prim_lxyz ||
+            !e_prim_exp || !e_mo_occ || !e_mo_prim_c ||
+            !ol_mul_size((size_t)n_e_prims, 3u, &lxyz_count) ||
+            !ol_mul_size((size_t)n_e_prims, sizeof(int32_t), &ctr_bytes) ||
+            !ol_mul_size(lxyz_count, sizeof(int32_t), &lxyz_bytes) ||
+            !ol_mul_size((size_t)n_e_prims, sizeof(double), &exp_bytes) ||
+            !ol_mul_size((size_t)n_e_mo, sizeof(double), &occ_bytes) ||
+            !ol_mul_size((size_t)n_e_mo, (size_t)n_e_prims, &mo_coeff_count) ||
+            !ol_mul_size(mo_coeff_count, sizeof(double), &coeff_bytes)) goto fail;
         ctx->has_electrons = 1;
         ctx->n_e_prims = n_e_prims;
-        ctx->e_ctr0 = (int32_t *)malloc(np * sizeof(int32_t));
-        ctx->e_lxyz = (int32_t *)ol_d_dup(e_prim_lxyz, 3u * np * sizeof(int32_t));
-        ctx->e_exp = (double *)ol_d_dup(e_prim_exp, np * sizeof(double));
+        ctx->e_ctr0 = (int32_t *)malloc(ctr_bytes);
+        ctx->e_lxyz = (int32_t *)ol_d_dup(e_prim_lxyz, lxyz_bytes);
+        ctx->e_exp = (double *)ol_d_dup(e_prim_exp, exp_bytes);
         ctx->n_e_mo = n_e_mo;
-        ctx->e_mo_occ = (double *)ol_d_dup(e_mo_occ, nm * sizeof(double));
-        ctx->e_mo_coeffs = (double *)ol_d_dup(e_mo_prim_c, nm * np * sizeof(double));
+        ctx->e_mo_occ = (double *)ol_d_dup(e_mo_occ, occ_bytes);
+        ctx->e_mo_coeffs = (double *)ol_d_dup(e_mo_prim_c, coeff_bytes);
         if (!ctx->e_ctr0 || !ctx->e_lxyz || !ctx->e_exp ||
             !ctx->e_mo_occ || !ctx->e_mo_coeffs) {
             goto fail;
@@ -106,6 +137,24 @@ void *openlowdin_aim_direct_ctx_create(
             int32_t c0 = e_prim_ctr_1based[i] - 1;
             ctx->e_ctr0[i] = (c0 >= 0) ? c0 : 0;
         }
+    }
+
+    if (has_e_active_2rdm) {
+        size_t n, n2, n4, rdm1_bytes, rdm2_bytes;
+        if (n_e_active <= 0 || n_e_active > 64 || n_e_active != n_e_mo ||
+            !e_active_rdm1 || !e_active_rdm2) goto fail;
+        n = (size_t)n_e_active;
+        if (n > SIZE_MAX / n) goto fail;
+        n2 = n * n;
+        if (n2 > SIZE_MAX / n2 || n2 * n2 > SIZE_MAX / sizeof(double)) goto fail;
+        n4 = n2 * n2;
+        if (!ol_mul_size(n2, sizeof(double), &rdm1_bytes) ||
+            !ol_mul_size(n4, sizeof(double), &rdm2_bytes)) goto fail;
+        ctx->e_active_rdm1 = (double *)ol_d_dup(e_active_rdm1, rdm1_bytes);
+        ctx->e_active_rdm2 = (double *)ol_d_dup(e_active_rdm2, rdm2_bytes);
+        if (!ctx->e_active_rdm1 || !ctx->e_active_rdm2) goto fail;
+        ctx->has_e_active_2rdm = 1;
+        ctx->n_e_active = n_e_active;
     }
 
     return ctx;
@@ -118,6 +167,8 @@ fail:
     free(ctx->e_exp);
     free(ctx->e_mo_occ);
     free(ctx->e_mo_coeffs);
+    free(ctx->e_active_rdm1);
+    free(ctx->e_active_rdm2);
     free(ctx);
     return NULL;
 }
@@ -143,12 +194,17 @@ int32_t openlowdin_aim_direct_add_species(
     const double *gamma_ea)
 {
     ol_direct_ctx *ctx = (ol_direct_ctx *)ctx_ptr;
-    if (!ctx || n_prims <= 0 || !prim_xyz || !prim_keith_types || !prim_exp) return -1;
+    if (!ctx || n_prims <= 0 || n_orb < 0 || !prim_xyz || !prim_keith_types || !prim_exp ||
+        (n_orb > 0 && (!mo_occ || !mo_prim_c)) ||
+        (has_ea_2rdm && (ea_n_e_orb <= 0 || ea_n_sp_orb <= 0 || !gamma_ea))) return -1;
 
     if (ctx->n_species >= ctx->cap_species) {
+        if (ctx->cap_species > INT32_MAX / 2) return -2;
         int32_t new_cap = (ctx->cap_species > 0) ? ctx->cap_species * 2 : 8;
+        size_t bytes;
+        if (!ol_mul_size((size_t)new_cap, sizeof(ol_direct_species), &bytes)) return -2;
         ol_direct_species *arr = (ol_direct_species *)realloc(
-            ctx->species, (size_t)new_cap * sizeof(ol_direct_species));
+            ctx->species, bytes);
         if (!arr) return -2;
         ctx->species = arr;
         ctx->cap_species = new_cap;
@@ -172,26 +228,37 @@ int32_t openlowdin_aim_direct_add_species(
     sp->n_prims = n_prims;
 
     size_t np = (size_t)n_prims;
-    sp->coord_bohr = (double *)ol_d_dup(prim_xyz, 3u * np * sizeof(double));
-    sp->keith_types = (int32_t *)ol_d_dup(prim_keith_types, np * sizeof(int32_t));
-    sp->exponents = (double *)ol_d_dup(prim_exp, np * sizeof(double));
+    size_t xyz_count, xyz_bytes, prim_type_bytes, exp_bytes;
+    if (!ol_mul_size(np, 3u, &xyz_count) ||
+        !ol_mul_size(xyz_count, sizeof(double), &xyz_bytes) ||
+        !ol_mul_size(np, sizeof(int32_t), &prim_type_bytes) ||
+        !ol_mul_size(np, sizeof(double), &exp_bytes)) goto fail_sp;
+    sp->coord_bohr = (double *)ol_d_dup(prim_xyz, xyz_bytes);
+    sp->keith_types = (int32_t *)ol_d_dup(prim_keith_types, prim_type_bytes);
+    sp->exponents = (double *)ol_d_dup(prim_exp, exp_bytes);
     if (!sp->coord_bohr || !sp->keith_types || !sp->exponents) goto fail_sp;
 
     if (n_orb > 0 && mo_occ && mo_prim_c) {
         size_t no = (size_t)n_orb;
+        size_t occ_bytes, coeff_count, coeff_bytes;
+        if (!ol_mul_size(no, sizeof(double), &occ_bytes) ||
+            !ol_mul_size(no, np, &coeff_count) ||
+            !ol_mul_size(coeff_count, sizeof(double), &coeff_bytes)) goto fail_sp;
         sp->n_orb = n_orb;
-        sp->occ = (double *)ol_d_dup(mo_occ, no * sizeof(double));
-        sp->orb_coeffs = (double *)ol_d_dup(mo_prim_c, no * np * sizeof(double));
+        sp->occ = (double *)ol_d_dup(mo_occ, occ_bytes);
+        sp->orb_coeffs = (double *)ol_d_dup(mo_prim_c, coeff_bytes);
         if (!sp->occ || !sp->orb_coeffs) goto fail_sp;
     }
 
-    if (has_ea_2rdm && ea_n_e_orb > 0 && ea_n_sp_orb > 0 && gamma_ea) {
-        size_t ne2 = (size_t)ea_n_e_orb * (size_t)ea_n_e_orb;
-        size_t na2 = (size_t)ea_n_sp_orb * (size_t)ea_n_sp_orb;
+    if (has_ea_2rdm) {
+        size_t pair_dim, total, gamma_bytes;
+        if (!ol_mul_size((size_t)ea_n_e_orb, (size_t)ea_n_sp_orb, &pair_dim) ||
+            !ol_mul_size(pair_dim, pair_dim, &total) ||
+            !ol_mul_size(total, sizeof(double), &gamma_bytes)) goto fail_sp;
         sp->has_ea_2rdm = 1;
         sp->ea_n_e_orb = ea_n_e_orb;
         sp->ea_n_sp_orb = ea_n_sp_orb;
-        sp->gamma_ea = (double *)ol_d_dup(gamma_ea, ne2 * na2 * sizeof(double));
+        sp->gamma_ea = (double *)ol_d_dup(gamma_ea, gamma_bytes);
         if (!sp->gamma_ea) goto fail_sp;
     }
 
@@ -229,6 +296,8 @@ void openlowdin_aim_direct_ctx_destroy(void *ctx_ptr)
     free(ctx->e_exp);
     free(ctx->e_mo_occ);
     free(ctx->e_mo_coeffs);
+    free(ctx->e_active_rdm1);
+    free(ctx->e_active_rdm2);
     free(ctx);
 }
 
@@ -246,7 +315,12 @@ int32_t openlowdin_aim_direct_integrate(
     const ol_direct_ctx *dctx = (const ol_direct_ctx *)ctx_ptr;
     if (!dctx) return -1;
 
-    aim_ctx *actx = aim_ctx_create(AIM_EXEC_OPENMP, 0);
+    int32_t n_threads = 0;
+#ifdef _OPENMP
+    int omp_threads = omp_get_max_threads();
+    if (omp_threads > 0) n_threads = (int32_t)omp_threads;
+#endif
+    aim_ctx *actx = aim_ctx_create(AIM_EXEC_OPENMP, n_threads);
     if (!actx) return -2;
 
     int32_t st = AIM_OK;
@@ -270,6 +344,17 @@ int32_t openlowdin_aim_direct_integrate(
             aim_mc_state_destroy(mc);
             aim_ctx_destroy(actx);
             return (st != AIM_OK) ? st : -4;
+        }
+        if (dctx->has_e_active_2rdm) {
+            st = aim_wfn_set_active_2rdm(
+                wfn, 0, NULL, dctx->n_e_active, NULL, NULL,
+                dctx->e_active_rdm1, dctx->e_active_rdm2);
+            if (st != AIM_OK) {
+                aim_mc_state_destroy(mc);
+                aim_wfn_destroy(wfn);
+                aim_ctx_destroy(actx);
+                return st;
+            }
         }
         st = aim_mc_state_attach_electrons_wfn(mc, wfn);
         if (st != AIM_OK) {

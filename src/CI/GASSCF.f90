@@ -74,7 +74,8 @@ module GASSCF_
     real(8), allocatable :: heffAct(:, :)
     real(8), allocatable :: rdm1SA(:, :)
     real(8), allocatable :: rdm1State(:, :, :)
-    real(8), allocatable :: rdm2Act(:, :, :, :) !! active-only (nAct, nAct, nAct, nAct)
+    real(8), allocatable :: rdm2Act(:, :, :, :) !! state-averaged active-only 2-RDM
+    real(8), allocatable :: rdm2ActR1(:, :, :, :) !! target-root active-only 2-RDM
     real(8), allocatable :: fockGen(:, :)
     real(8), allocatable :: gradOrb(:, :)
     real(8), allocatable :: g4(:, :, :, :)     !! (nOrb, nOrb, nOrb, nOrb)
@@ -423,8 +424,10 @@ contains
       allocate (sp(s)%heffAct(sp(s)%nAct, sp(s)%nAct))
       if (sp(s)%nAct > 0) then
         allocate (sp(s)%rdm2Act(sp(s)%nAct, sp(s)%nAct, sp(s)%nAct, sp(s)%nAct))
+        allocate (sp(s)%rdm2ActR1(sp(s)%nAct, sp(s)%nAct, sp(s)%nAct, sp(s)%nAct))
       else
         allocate (sp(s)%rdm2Act(1, 1, 1, 1))
+        allocate (sp(s)%rdm2ActR1(1, 1, 1, 1))
       end if
     end do
   end subroutine gasscf_setup_subspaces
@@ -957,6 +960,7 @@ contains
       sp(s)%rdm1State = 0.0_8
       sp(s)%rdm1SA = 0.0_8
       sp(s)%rdm2Act = 0.0_8
+      sp(s)%rdm2ActR1 = 0.0_8
       do root = 1, nRoots
         do p = 1, sp(s)%nCore
           sp(s)%rdm1State(p, p, root) = 1.0_8
@@ -1005,15 +1009,20 @@ contains
               end do
               if (d > 1) then
                 sp(s)%rdm2Act(p, p, p, p) = sp(s)%rdm2Act(p, p, p, p) + wDen*(real(d, 8)*(d - 1))
+                sp(s)%rdm2ActR1(p, p, p, p) = sp(s)%rdm2ActR1(p, p, p, p) + wR1*(real(d, 8)*(d - 1))
               end if
               do q = p + 1, sp(s)%nAct
                 du = sp(s)%stringsOcc(q, prodIdx(s, a))
                 if (du == 0) cycle
                 sp(s)%rdm2Act(p, p, q, q) = sp(s)%rdm2Act(p, p, q, q) + wDen*(real(d, 8)*du)
                 sp(s)%rdm2Act(q, q, p, p) = sp(s)%rdm2Act(q, q, p, p) + wDen*(real(d, 8)*du)
+                sp(s)%rdm2ActR1(p, p, q, q) = sp(s)%rdm2ActR1(p, p, q, q) + wR1*(real(d, 8)*du)
+                sp(s)%rdm2ActR1(q, q, p, p) = sp(s)%rdm2ActR1(q, q, p, p) + wR1*(real(d, 8)*du)
                 pf = merge(1.0_8, -1.0_8, sp(s)%isBoson)
                 sp(s)%rdm2Act(p, q, q, p) = sp(s)%rdm2Act(p, q, q, p) + pf*wDen*(real(d, 8)*du)
                 sp(s)%rdm2Act(q, p, p, q) = sp(s)%rdm2Act(q, p, p, q) + pf*wDen*(real(d, 8)*du)
+                sp(s)%rdm2ActR1(p, q, q, p) = sp(s)%rdm2ActR1(p, q, q, p) + pf*wR1*(real(d, 8)*du)
+                sp(s)%rdm2ActR1(q, p, p, q) = sp(s)%rdm2ActR1(q, p, p, q) + pf*wR1*(real(d, 8)*du)
               end do
               do t = s + 1, nSp
                 do q = 1, sp(t)%nAct
@@ -1048,6 +1057,7 @@ contains
             if (d <= 0) cycle
             pf = merge(1.0_8, -1.0_8, sp(s1Idx)%isBoson)
             call gasscf_accum_rdm2_ss_sym(sp(s1Idx)%rdm2Act, p, q, u, u, wDen*phS(s1Idx)*real(d, 8), pf)
+            call gasscf_accum_rdm2_ss_sym(sp(s1Idx)%rdm2ActR1, p, q, u, u, wR1*phS(s1Idx)*real(d, 8), pf)
           end do
           do t = 1, nSp
             if (t == s1Idx) cycle
@@ -1085,6 +1095,8 @@ contains
             pf = merge(1.0_8, -1.0_8, sp(s1Idx)%isBoson)
             call gasscf_accum_rdm2_ss_2diff(sp(s1Idx)%rdm2Act, sp(s1Idx)%isBoson, &
                  pp1(s1Idx), qq1(s1Idx), pp2(s1Idx), qq2(s1Idx), wDen*phS(s1Idx), pf)
+            call gasscf_accum_rdm2_ss_2diff(sp(s1Idx)%rdm2ActR1, sp(s1Idx)%isBoson, &
+                 pp1(s1Idx), qq1(s1Idx), pp2(s1Idx), qq2(s1Idx), wR1*phS(s1Idx), pf)
           else
             p = pp1(s1Idx); q = qq1(s1Idx)
             u = pp1(s2Idx); v = qq1(s2Idx)
@@ -1595,7 +1607,7 @@ contains
     end do
     close (ciUnit)
 
-    !! 2. Write structured lowdin.gasscf binary checkpoint with exact GAS, Gamma^{ss}, Gamma^{st}
+    !! 2. Write structured checkpoint with state-averaged GAS data and target-root 1-/2-RDMs.
     gasUnit = 31
     open (unit=gasUnit, file="lowdin.gasscf", status="replace", form="unformatted")
     write (gasUnit) nSp, nRoots, targetRoot, nIter, converged
@@ -1609,7 +1621,7 @@ contains
       write (gasUnit) sp(s)%rdm1SA
       write (gasUnit) sp(s)%rdm1State(:, :, targetRoot)
       if (sp(s)%nAct > 0) then
-        write (gasUnit) sp(s)%rdm2Act
+        write (gasUnit) sp(s)%rdm2ActR1
       end if
     end do
     do s = 1, nSp
@@ -1642,6 +1654,7 @@ contains
       if (allocated(sp(s)%rdm1SA)) deallocate (sp(s)%rdm1SA)
       if (allocated(sp(s)%rdm1State)) deallocate (sp(s)%rdm1State)
       if (allocated(sp(s)%rdm2Act)) deallocate (sp(s)%rdm2Act)
+      if (allocated(sp(s)%rdm2ActR1)) deallocate (sp(s)%rdm2ActR1)
       if (allocated(sp(s)%fockGen)) deallocate (sp(s)%fockGen)
       if (allocated(sp(s)%gradOrb)) deallocate (sp(s)%gradOrb)
       if (allocated(sp(s)%g4)) deallocate (sp(s)%g4)

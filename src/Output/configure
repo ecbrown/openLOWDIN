@@ -116,6 +116,8 @@ LIBS=\$(ALL_LIBS)
 
 ifeq (\$(OPENLOWDIN_ENABLE_AIM_DIRECT),ON)
 AIM_DIRECT_H5_DEF := \$(if \$(filter ON,\$(AIM_H5)),-DAIM_HAVE_HDF5=1,)
+\$(LOCAL_BUILD_DIR)/aim_direct_bridge.o: aim_direct_bridge.c
+	\$(CC) \$(CFLAGS) -DOPENLOWDIN_ENABLE_AIM_DIRECT=1 -I. -I\$(AIM_AMALGAMATION_DIR) -c \$< -o \$@
 \$(LOCAL_BUILD_DIR)/aim_amalgamation.o: \$(AIM_AMALGAMATION_DIR)/aim.c
 	\$(CC) \$(CFLAGS) -std=gnu17 -ffp-contract=off -I\$(AIM_AMALGAMATION_DIR) \$(AIM_DIRECT_H5_DEF) -c \$< -o \$@
 endif

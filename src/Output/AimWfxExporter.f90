@@ -178,6 +178,24 @@ contains
         write (unitNo, "(A)") " 1"
         write (unitNo, "(A)") "</AIM No Exchange>"
       end if
+
+      if (state%hasActiveERDM .and. state%nEActive > 0 .and. &
+          allocated(state%eActiveRDM1) .and. allocated(state%eActiveRDM2)) then
+        write (unitNo, "(A)") "<Active 2-RDMs>"
+        write (unitNo, "(1X,I0)") state%nEActive
+        do im = 1, state%nEActive
+          write (unitNo, "(1X,I0)", advance="no") im
+        end do
+        write (unitNo, *)
+        write (unitNo, "(A)") "<2RDM Block>"
+        write (unitNo, "(A)") " 1"
+        do i = 1, size(state%eActiveRDM2)
+          write (unitNo, "(1X,ES23.15E3)", advance="no") state%eActiveRDM2(i)
+          if (mod(i, 5) == 0 .or. i == size(state%eActiveRDM2)) write (unitNo, *)
+        end do
+        write (unitNo, "(A)") "</2RDM Block>"
+        write (unitNo, "(A)") "</Active 2-RDMs>"
+      end if
     end if
 
     if (state%nQSpecies > 0) then

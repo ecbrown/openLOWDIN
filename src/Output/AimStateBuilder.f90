@@ -18,6 +18,7 @@
 !!        GTO primitives (Keith types 1..84), MOs/NOs, and pair 2-RDMs.
 !!
 module AimStateBuilder_
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use CONTROL_
   use Exception_
   use Matrix_
@@ -77,6 +78,10 @@ module AimStateBuilder_
     real(8), allocatable :: eMOEnergy(:)        !! (nEMO)
     integer, allocatable :: eMOSpin(:)          !! (nEMO) 0=both, 1=alpha, 2=beta
     real(8), allocatable :: eMOPrimC(:, :)      !! (nEPrims, nEMO)
+    logical :: hasActiveERDM = .false.
+    integer :: nEActive = 0
+    real(8), allocatable :: eActiveRDM1(:)       !! row-major [nEActive^2]
+    real(8), allocatable :: eActiveRDM2(:)       !! row-major [nEActive^4]
     integer :: nQSpecies = 0                    !! non-electronic quantum species count
     type(AimSpeciesExport), allocatable :: qSpecies(:)
   end type AimExportState
@@ -84,6 +89,10 @@ module AimStateBuilder_
   type, private :: InterRDMBox
     real(8), allocatable :: r1(:, :, :, :)
   end type InterRDMBox
+
+  type, private :: RDM4Box
+    real(8), allocatable :: p(:, :, :, :)
+  end type RDM4Box
 
   public :: &
     AimStateBuilder_build, &
@@ -329,9 +338,10 @@ contains
     real(8), allocatable :: gC(:, :, :), gRdm1(:, :, :), gNoRot(:, :, :), gOcc(:, :)
     logical, allocatable :: gHasAct(:)
     type(InterRDMBox), allocatable :: gInter(:, :)
+    type(RDM4Box), allocatable :: gRdm2(:)
     real(8), allocatable :: wtsGas(:), evalsGas(:)
     integer, allocatable :: gasTmp1(:), gasTmp2(:), gasTmp3(:)
-    real(8), allocatable :: rdm2ssTmp(:, :, :, :), rdm2stSA(:, :, :, :), eig(:), vec(:, :), work(:)
+    real(8), allocatable :: rdm2stSA(:, :, :, :), eig(:), vec(:, :), work(:)
     integer :: info, maxNOrb
 
     nSp = MolecularSystem_getNumberOfQuantumSpecies()
@@ -349,8 +359,8 @@ contains
 
     if (hasGasscf) then
       state%model = "APMO-SA-GASSCF"
-      ! The checkpoint exports electron-nuclear pairs separately. It does
-      ! not carry the selected root's complete electronic two-body density.
+      ! The checkpoint stores species-pair RDMs; AimStateBuilder reconstructs
+      ! the selected root's electronic 2-RDM when its exported space is bounded.
       state%xcTier = 5
       state%pairDensityUnavailable = .true.
       state%noExchange = .true.
@@ -421,7 +431,7 @@ contains
       end do
       allocate (gNOrb(nSp), gNCore(nSp), gNAct(nSp), gNVirt(nSp), gNGAS(nSp), gHasAct(nSp))
       allocate (gC(maxNOrb, maxNOrb, nSp), gRdm1(maxNOrb, maxNOrb, nSp), gNoRot(maxNOrb, maxNOrb, nSp))
-      allocate (gInter(nSp, nSp), gOcc(maxNOrb, nSp))
+      allocate (gInter(nSp, nSp), gRdm2(nSp), gOcc(maxNOrb, nSp))
       gC = 0.0_8; gRdm1 = 0.0_8; gNoRot = 0.0_8; gHasAct = .false.
 
       do s = 1, nSp
@@ -435,9 +445,8 @@ contains
         read (gasUnit) gRdm1(1:nOg, 1:nOg, s)  !! targetRoot 1-RDM
         if (nActG > 0) then
           gHasAct(s) = .true.
-          allocate (rdm2ssTmp(nActG, nActG, nActG, nActG))
-          read (gasUnit) rdm2ssTmp
-          deallocate (rdm2ssTmp)
+          allocate (gRdm2(s)%p(nActG, nActG, nActG, nActG))
+          read (gasUnit) gRdm2(s)%p
         end if
 
         allocate (eig(nOg), vec(nOg, nOg), work(max(1, 3*nOg - 1)))
@@ -605,6 +614,13 @@ contains
       if (allocated(expA)) deallocate (expA)
     end if
 
+    if (hasGasscf .and. state%hasElectrons .and. (idA > 0 .or. idB > 0)) then
+      call aim_build_electronic_active_2rdm(state, idA, idB, nKeepA, nKeepB, &
+                                            gNOrb, gNCore, gNAct, gRdm1, gNoRot, gRdm2, gInter)
+    else if (state%hasElectrons .and. state%xcTier == 4) then
+      call aim_build_determinant_electronic_2rdm(state)
+    end if
+
     if (state%nAtoms == 0) then
       call aim_append_center([0.0_8, 0.0_8, 0.0_8], 0.0_8, state%nAtoms, state%atomXYZ, state%atomicZ, idxCtr)
     end if
@@ -674,6 +690,7 @@ contains
         end do
       end do
       deallocate (gInter)
+      deallocate (gRdm2)
     end if
   contains
 
@@ -692,6 +709,257 @@ contains
     end subroutine load_export_mos
 
   end subroutine AimStateBuilder_build
+
+  subroutine aim_build_electronic_active_2rdm(state, idA, idB, nKeepA, nKeepB, &
+                                               gNOrb, gNCore, gNAct, gRdm1, gNoRot, gRdm2, gInter)
+    implicit none
+    type(AimExportState), intent(inout) :: state
+    integer, intent(in) :: idA, idB, nKeepA, nKeepB
+    integer, intent(in) :: gNOrb(:), gNCore(:), gNAct(:)
+    real(8), intent(in) :: gRdm1(:, :, :), gNoRot(:, :, :)
+    type(RDM4Box), intent(in) :: gRdm2(:)
+    type(InterRDMBox), intent(in) :: gInter(:, :)
+
+    integer, parameter :: maxExportActive = 64
+    integer :: nA, nB, nTot, nSrcA, nSrcB, p, q, r, s, i, k
+    integer :: idxSpeciesA, idxSpeciesB
+    integer(8) :: n2, n4, idx, trIdx
+    real(8) :: value
+    real(8), allocatable :: uA(:, :), uB(:, :), srcAA(:, :, :, :), srcBB(:, :, :, :)
+    real(8), allocatable :: srcAB(:, :, :, :), aa(:, :, :, :), bb(:, :, :, :), ab(:, :, :, :)
+
+    state%hasActiveERDM = .false.
+    if (allocated(state%eActiveRDM1)) deallocate (state%eActiveRDM1)
+    if (allocated(state%eActiveRDM2)) deallocate (state%eActiveRDM2)
+    nA = max(0, nKeepA)
+    nB = max(0, nKeepB)
+    nTot = nA + nB
+    if (nTot <= 0 .or. nTot > maxExportActive) return
+
+    idxSpeciesA = idA
+    idxSpeciesB = idB
+    nSrcA = 0
+    nSrcB = 0
+    if (idxSpeciesA > 0) nSrcA = gNCore(idxSpeciesA) + gNAct(idxSpeciesA)
+    if (idxSpeciesB > 0) nSrcB = gNCore(idxSpeciesB) + gNAct(idxSpeciesB)
+    if (nSrcA > maxExportActive .or. nSrcB > maxExportActive) return
+    if (idxSpeciesA > 0) then
+      if (nSrcA > gNOrb(idxSpeciesA) .or. nA > nSrcA) return
+    end if
+    if (idxSpeciesB > 0) then
+      if (nSrcB > gNOrb(idxSpeciesB) .or. nB > nSrcB) return
+    end if
+
+    if (nA > 0) then
+      allocate (uA(nSrcA, nA), srcAA(nSrcA, nSrcA, nSrcA, nSrcA))
+      uA = gNoRot(1:nSrcA, 1:nA, idxSpeciesA)
+      do p = 1, nSrcA
+        do q = 1, nSrcA
+          do r = 1, nSrcA
+            do s = 1, nSrcA
+              srcAA(p, q, r, s) = aim_gasscf_full_rdm2_ss(p, q, r, s, idxSpeciesA, &
+                  gNCore, gNAct, gRdm1, gRdm2)
+            end do
+          end do
+        end do
+      end do
+      call aim_transform_rdm4(srcAA, uA, uA, uA, uA, aa)
+    end if
+
+    if (nB > 0) then
+      allocate (uB(nSrcB, nB), srcBB(nSrcB, nSrcB, nSrcB, nSrcB))
+      uB = gNoRot(1:nSrcB, 1:nB, idxSpeciesB)
+      do p = 1, nSrcB
+        do q = 1, nSrcB
+          do r = 1, nSrcB
+            do s = 1, nSrcB
+              srcBB(p, q, r, s) = aim_gasscf_full_rdm2_ss(p, q, r, s, idxSpeciesB, &
+                  gNCore, gNAct, gRdm1, gRdm2)
+            end do
+          end do
+        end do
+      end do
+      call aim_transform_rdm4(srcBB, uB, uB, uB, uB, bb)
+    end if
+
+    if (nA > 0 .and. nB > 0) then
+      allocate (srcAB(nSrcA, nSrcA, nSrcB, nSrcB))
+      do p = 1, nSrcA
+        do q = 1, nSrcA
+          do r = 1, nSrcB
+            do s = 1, nSrcB
+              srcAB(p, q, r, s) = aim_gasscf_full_rdm2_st(p, q, r, s, idxSpeciesA, idxSpeciesB, &
+                  gNCore, gNAct, gRdm1, gInter)
+            end do
+          end do
+        end do
+      end do
+      call aim_transform_rdm4(srcAB, uA, uA, uB, uB, ab)
+    end if
+
+    n2 = int(nTot, 8) * int(nTot, 8)
+    n4 = n2 * n2
+    state%nEActive = nTot
+    allocate (state%eActiveRDM1(n2), state%eActiveRDM2(n4))
+    state%eActiveRDM1 = 0.0_8
+    state%eActiveRDM2 = 0.0_8
+    do i = 1, nTot
+      state%eActiveRDM1((i - 1) * nTot + i) = state%eMOOcc(i)
+    end do
+
+    do p = 1, nTot
+      do q = 1, nTot
+        do r = 1, nTot
+          do s = 1, nTot
+            value = 0.0_8
+            if (p <= nA .and. q <= nA .and. r <= nA .and. s <= nA) then
+              value = aa(p, q, r, s)
+            else if (p > nA .and. q > nA .and. r > nA .and. s > nA) then
+              value = bb(p - nA, q - nA, r - nA, s - nA)
+            else if (p <= nA .and. q <= nA .and. r > nA .and. s > nA) then
+              value = ab(p, q, r - nA, s - nA)
+            else if (p > nA .and. q > nA .and. r <= nA .and. s <= nA) then
+              value = ab(r, s, p - nA, q - nA)
+            end if
+            idx = (((int(p - 1, 8) * nTot + (q - 1)) * nTot + (r - 1)) * nTot) + s
+            state%eActiveRDM2(idx) = value
+          end do
+        end do
+      end do
+    end do
+
+    if (.not. aim_electronic_2rdm_is_consistent(state)) then
+      deallocate (state%eActiveRDM1, state%eActiveRDM2)
+      state%nEActive = 0
+      return
+    end if
+
+    state%hasActiveERDM = .true.
+    state%xcTier = 1
+    state%pairDensityUnavailable = .false.
+    state%noExchange = .false.
+  end subroutine aim_build_electronic_active_2rdm
+
+  subroutine aim_build_determinant_electronic_2rdm(state)
+    implicit none
+    type(AimExportState), intent(inout) :: state
+    integer, parameter :: maxExportActive = 64
+    integer :: n, p, q, r, s
+    integer(8) :: n2, n4, idx
+    real(8) :: occP, occR, value
+    logical :: restricted
+
+    state%hasActiveERDM = .false.
+    if (allocated(state%eActiveRDM1)) deallocate (state%eActiveRDM1)
+    if (allocated(state%eActiveRDM2)) deallocate (state%eActiveRDM2)
+    n = state%nEMO
+    if (n <= 0 .or. n > maxExportActive .or. .not. allocated(state%eMOOcc) .or. &
+        .not. allocated(state%eMOSpin)) return
+    if (size(state%eMOOcc) /= n .or. size(state%eMOSpin) /= n) return
+    if (.not. all(ieee_is_finite(state%eMOOcc))) return
+
+    restricted = all(state%eMOSpin(1:n) == 0)
+    if (restricted) then
+      do p = 1, n
+        if (abs(state%eMOOcc(p)) > 1.0D-6 .and. abs(state%eMOOcc(p) - 2.0_8) > 1.0D-6) return
+      end do
+    else
+      do p = 1, n
+        if ((state%eMOSpin(p) /= 1 .and. state%eMOSpin(p) /= 2) .or. &
+            (abs(state%eMOOcc(p)) > 1.0D-6 .and. abs(state%eMOOcc(p) - 1.0_8) > 1.0D-6)) return
+      end do
+    end if
+
+    n2 = int(n, 8) * int(n, 8)
+    n4 = n2 * n2
+    state%nEActive = n
+    allocate (state%eActiveRDM1(n2), state%eActiveRDM2(n4))
+    state%eActiveRDM1 = 0.0_8
+    state%eActiveRDM2 = 0.0_8
+    do p = 1, n
+      state%eActiveRDM1((p - 1) * n + p) = state%eMOOcc(p)
+    end do
+
+    do p = 1, n
+      occP = state%eMOOcc(p)
+      do q = 1, n
+        do r = 1, n
+          occR = state%eMOOcc(r)
+          do s = 1, n
+            value = 0.0_8
+            if (p == q .and. r == s) value = occP * occR
+            if (p == s .and. q == r) then
+              if (restricted) then
+                value = value - 0.5_8 * occP * occR
+              else if (state%eMOSpin(p) == state%eMOSpin(r)) then
+                value = value - occP * occR
+              end if
+            end if
+            idx = (((int(p - 1, 8) * n + (q - 1)) * n + (r - 1)) * n) + s
+            state%eActiveRDM2(idx) = value
+          end do
+        end do
+      end do
+    end do
+
+    if (.not. aim_electronic_2rdm_is_consistent(state)) then
+      deallocate (state%eActiveRDM1, state%eActiveRDM2)
+      state%nEActive = 0
+      return
+    end if
+    state%hasActiveERDM = .true.
+    state%xcTier = 1
+    state%pairDensityUnavailable = .false.
+    state%noExchange = .false.
+  end subroutine aim_build_determinant_electronic_2rdm
+
+  logical function aim_electronic_2rdm_is_consistent(state) result(ok)
+    implicit none
+    type(AimExportState), intent(in) :: state
+    integer :: n, p, q, r
+    integer(8) :: p2idx, gammaidx, traceidx
+    real(8) :: tr1, tr2, targetTrace, contraction, gamma, target
+    real(8) :: tolerance
+
+    ok = .false.
+    n = state%nEActive
+    if (n <= 0 .or. n > 64) return
+    if (.not. ieee_is_finite(state%nElectrons)) return
+    if (.not. allocated(state%eActiveRDM1) .or. .not. allocated(state%eActiveRDM2)) return
+    if (size(state%eActiveRDM1, kind=8) /= int(n, 8)**2 .or. &
+        size(state%eActiveRDM2, kind=8) /= int(n, 8)**4) return
+    if (.not. all(ieee_is_finite(state%eActiveRDM1)) .or. &
+        .not. all(ieee_is_finite(state%eActiveRDM2))) return
+
+    tr1 = 0.0_8
+    tr2 = 0.0_8
+    do p = 1, n
+      tr1 = tr1 + state%eActiveRDM1((p - 1) * n + p)
+      do r = 1, n
+        traceidx = (((int(p - 1, 8) * n + (p - 1)) * n + (r - 1)) * n) + r
+        tr2 = tr2 + state%eActiveRDM2(traceidx)
+      end do
+    end do
+    targetTrace = state%nElectrons * (state%nElectrons - 1.0_8)
+    if (abs(tr1 - state%nElectrons) > 1.0D-6 * max(1.0_8, abs(state%nElectrons))) return
+    if (abs(tr2 - targetTrace) > 1.0D-6 * max(1.0_8, abs(targetTrace))) return
+
+    do p = 1, n
+      do q = 1, n
+        gammaidx = int(p - 1, 8) * n + q
+        gamma = state%eActiveRDM1(gammaidx)
+        contraction = 0.0_8
+        do r = 1, n
+          p2idx = (((int(p - 1, 8) * n + (q - 1)) * n + (r - 1)) * n) + r
+          contraction = contraction + state%eActiveRDM2(p2idx)
+        end do
+        target = (state%nElectrons - 1.0_8) * gamma
+        tolerance = 1.0D-6 * max(1.0_8, abs(target))
+        if (abs(contraction - target) > tolerance) return
+      end do
+    end do
+    ok = .true.
+  end function aim_electronic_2rdm_is_consistent
 
   subroutine aim_load_species_mos(s, wfnUnit, hasCI, ciUnit, nCtr, nOcc, occPerOrb, C_AO, occ, ene)
     implicit none
@@ -736,6 +1004,136 @@ contains
     end if
     call Matrix_destructor(coeffMat)
   end subroutine aim_load_species_mos
+
+  real(8) function aim_gasscf_full_rdm2_ss(p, q, r, s, spID, gNCore, gNAct, gRdm1, gRdm2) result(value)
+    implicit none
+    integer, intent(in) :: p, q, r, s, spID
+    integer, intent(in) :: gNCore(:), gNAct(:)
+    real(8), intent(in) :: gRdm1(:, :, :)
+    type(RDM4Box), intent(in) :: gRdm2(:)
+    integer :: nc, na
+
+    value = 0.0_8
+    nc = gNCore(spID)
+    na = gNAct(spID)
+    if (p > nc + na .or. q > nc + na .or. r > nc + na .or. s > nc + na) return
+    if (p <= nc .and. q <= nc .and. r <= nc .and. s <= nc) then
+      if (p == q .and. p == r .and. p == s) return
+      if (p == q .and. r == s) value = value + 1.0_8
+      if (p == s .and. r == q) value = value - 1.0_8
+    else if (p <= nc .and. q <= nc .and. r > nc .and. s > nc) then
+      if (p == q) value = gRdm1(r, s, spID)
+    else if (r <= nc .and. s <= nc .and. p > nc .and. q > nc) then
+      if (r == s) value = gRdm1(p, q, spID)
+    else if (p <= nc .and. s <= nc .and. q > nc .and. r > nc) then
+      if (p == s) value = -gRdm1(q, r, spID)
+    else if (q <= nc .and. r <= nc .and. p > nc .and. s > nc) then
+      if (q == r) value = -gRdm1(p, s, spID)
+    else if (p > nc .and. q > nc .and. r > nc .and. s > nc) then
+      if (allocated(gRdm2(spID)%p)) value = gRdm2(spID)%p(p - nc, q - nc, r - nc, s - nc)
+    end if
+  end function aim_gasscf_full_rdm2_ss
+
+  real(8) function aim_gasscf_full_rdm2_st(p, q, r, s, idFirst, idSecond, &
+                                            gNCore, gNAct, gRdm1, gInter) result(value)
+    implicit none
+    integer, intent(in) :: p, q, r, s, idFirst, idSecond
+    integer, intent(in) :: gNCore(:), gNAct(:)
+    real(8), intent(in) :: gRdm1(:, :, :)
+    type(InterRDMBox), intent(in) :: gInter(:, :)
+    integer :: nc1, nc2, na1, na2
+
+    value = 0.0_8
+    nc1 = gNCore(idFirst); nc2 = gNCore(idSecond)
+    na1 = gNAct(idFirst); na2 = gNAct(idSecond)
+    if (p > nc1 + na1 .or. q > nc1 + na1 .or. r > nc2 + na2 .or. s > nc2 + na2) return
+    if (p <= nc1 .and. q <= nc1 .and. r <= nc2 .and. s <= nc2) then
+      if (p == q .and. r == s) value = 1.0_8
+    else if (p <= nc1 .and. q <= nc1 .and. r > nc2 .and. s > nc2) then
+      if (p == q) value = gRdm1(r, s, idSecond)
+    else if (p > nc1 .and. q > nc1 .and. r <= nc2 .and. s <= nc2) then
+      if (r == s) value = gRdm1(p, q, idFirst)
+    else if (p > nc1 .and. q > nc1 .and. r > nc2 .and. s > nc2) then
+      if (idFirst < idSecond) then
+        if (allocated(gInter(idFirst, idSecond)%r1)) then
+          value = gInter(idFirst, idSecond)%r1(p - nc1, q - nc1, r - nc2, s - nc2)
+        end if
+      else
+        if (allocated(gInter(idSecond, idFirst)%r1)) then
+          value = gInter(idSecond, idFirst)%r1(r - nc2, s - nc2, p - nc1, q - nc1)
+        end if
+      end if
+    end if
+  end function aim_gasscf_full_rdm2_st
+
+  subroutine aim_transform_rdm4(src, u1, u2, u3, u4, out)
+    implicit none
+    real(8), intent(in) :: src(:, :, :, :), u1(:, :), u2(:, :), u3(:, :), u4(:, :)
+    real(8), allocatable, intent(out) :: out(:, :, :, :)
+    real(8), allocatable :: t1(:, :, :, :), t2(:, :, :, :), t3(:, :, :, :)
+    integer :: a, b, c, d, i, j, k, l
+    real(8) :: acc
+
+    allocate (t1(size(u1, 2), size(src, 2), size(src, 3), size(src, 4)))
+    do d = 1, size(src, 4)
+      do c = 1, size(src, 3)
+        do b = 1, size(src, 2)
+          do i = 1, size(u1, 2)
+            acc = 0.0_8
+            do a = 1, size(src, 1)
+              acc = acc + u1(a, i) * src(a, b, c, d)
+            end do
+            t1(i, b, c, d) = acc
+          end do
+        end do
+      end do
+    end do
+
+    allocate (t2(size(u1, 2), size(u2, 2), size(src, 3), size(src, 4)))
+    do d = 1, size(src, 4)
+      do c = 1, size(src, 3)
+        do j = 1, size(u2, 2)
+          do i = 1, size(u1, 2)
+            acc = 0.0_8
+            do b = 1, size(src, 2)
+              acc = acc + u2(b, j) * t1(i, b, c, d)
+            end do
+            t2(i, j, c, d) = acc
+          end do
+        end do
+      end do
+    end do
+
+    allocate (t3(size(u1, 2), size(u2, 2), size(u3, 2), size(src, 4)))
+    do d = 1, size(src, 4)
+      do k = 1, size(u3, 2)
+        do j = 1, size(u2, 2)
+          do i = 1, size(u1, 2)
+            acc = 0.0_8
+            do c = 1, size(src, 3)
+              acc = acc + u3(c, k) * t2(i, j, c, d)
+            end do
+            t3(i, j, k, d) = acc
+          end do
+        end do
+      end do
+    end do
+
+    allocate (out(size(u1, 2), size(u2, 2), size(u3, 2), size(u4, 2)))
+    do l = 1, size(u4, 2)
+      do k = 1, size(u3, 2)
+        do j = 1, size(u2, 2)
+          do i = 1, size(u1, 2)
+            acc = 0.0_8
+            do d = 1, size(src, 4)
+              acc = acc + u4(d, l) * t3(i, j, k, d)
+            end do
+            out(i, j, k, l) = acc
+          end do
+        end do
+      end do
+    end do
+  end subroutine aim_transform_rdm4
 
   subroutine aim_build_ea_2rdm_no(sIdx, qs, idA, idB, nEMO, nKeepA, nKeepB, &
                                   gNOrb, gNCore, gNAct, gRdm1, gNoRot, gInter)
@@ -853,6 +1251,8 @@ contains
     if (allocated(state%eMOEnergy)) deallocate (state%eMOEnergy)
     if (allocated(state%eMOSpin)) deallocate (state%eMOSpin)
     if (allocated(state%eMOPrimC)) deallocate (state%eMOPrimC)
+    if (allocated(state%eActiveRDM1)) deallocate (state%eActiveRDM1)
+    if (allocated(state%eActiveRDM2)) deallocate (state%eActiveRDM2)
     if (allocated(state%qSpecies)) then
       do i = 1, size(state%qSpecies)
         if (allocated(state%qSpecies(i)%primCenterXYZ)) deallocate (state%qSpecies(i)%primCenterXYZ)

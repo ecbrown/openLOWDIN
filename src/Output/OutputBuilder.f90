@@ -29,9 +29,9 @@ module OutputBuilder_
   use Matrix_
   use Vector_
   use String_
-  use AimWfxExporter_
-  use AimH5Exporter_
-  use AimDirectBridge_
+  use AimWfxExporter_, only : AimWfxExporter_exportDefault
+  use AimH5Exporter_, only : AimH5Exporter_exportDefault
+  use AimDirectBridge_, only : AimDirectBridge_autoRunFromEnv
   implicit none
 
   !>

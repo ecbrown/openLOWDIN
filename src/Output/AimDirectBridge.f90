@@ -38,13 +38,16 @@ module AimDirectBridge_
 
     function openlowdin_aim_direct_ctx_create( &
         n_atoms, atomic_Z, atom_xyz, has_electrons, n_e_prims, &
-        e_prim_ctr_1based, e_prim_lxyz, e_prim_exp, n_e_mo, e_mo_occ, e_mo_prim_c) &
+        e_prim_ctr_1based, e_prim_lxyz, e_prim_exp, n_e_mo, e_mo_occ, e_mo_prim_c, &
+        has_e_active_2rdm, n_e_active, e_active_rdm1, e_active_rdm2) &
         bind(C, name="openlowdin_aim_direct_ctx_create")
       import :: c_ptr, c_int32_t
       integer(c_int32_t), value :: n_atoms, has_electrons, n_e_prims, n_e_mo
+      integer(c_int32_t), value :: has_e_active_2rdm, n_e_active
       type(c_ptr), value :: atomic_Z, atom_xyz
       type(c_ptr), value :: e_prim_ctr_1based, e_prim_lxyz, e_prim_exp
       type(c_ptr), value :: e_mo_occ, e_mo_prim_c
+      type(c_ptr), value :: e_active_rdm1, e_active_rdm2
       type(c_ptr) :: openlowdin_aim_direct_ctx_create
     end function openlowdin_aim_direct_ctx_create
 
@@ -97,8 +100,9 @@ contains
 
     type(c_ptr) :: dctx
     type(c_ptr) :: pAtomZ, pAtomXYZ, pECtr, pELXYZ, pEExp, pEOcc, pEC
+    type(c_ptr) :: pEActiveRDM1, pEActiveRDM2
     type(c_ptr) :: pSXYZ, pSKType, pSExp, pSOcc, pSC, pGEA
-    integer(c_int32_t) :: rc, hasE, hasEA, nBasins
+    integer(c_int32_t) :: rc, hasE, hasEA, hasERDM, nBasins
     real(c_double) :: sumGN
     integer :: s
 
@@ -121,6 +125,9 @@ contains
     pEExp = c_null_ptr
     pEOcc = c_null_ptr
     pEC = c_null_ptr
+    hasERDM = 0_c_int32_t
+    pEActiveRDM1 = c_null_ptr
+    pEActiveRDM2 = c_null_ptr
     if (state%hasElectrons .and. state%nEPrims > 0 .and. state%nEMO > 0) then
       hasE = 1_c_int32_t
       pECtr = c_loc(state%ePrimCtr(1))
@@ -128,6 +135,25 @@ contains
       pEExp = c_loc(state%ePrimExp(1))
       pEOcc = c_loc(state%eMOOcc(1))
       pEC = c_loc(state%eMOPrimC(1, 1))
+    end if
+
+    if (state%hasActiveERDM) then
+      if (state%nEActive <= 0 .or. state%nEActive > 64 .or. state%nEActive /= state%nEMO) then
+        if (present(statusOut)) statusOut = -3
+        return
+      end if
+      if (.not. allocated(state%eActiveRDM1) .or. .not. allocated(state%eActiveRDM2)) then
+        if (present(statusOut)) statusOut = -3
+        return
+      end if
+      if (size(state%eActiveRDM1, kind=8) /= int(state%nEActive, 8)**2 .or. &
+          size(state%eActiveRDM2, kind=8) /= int(state%nEActive, 8)**4) then
+        if (present(statusOut)) statusOut = -3
+        return
+      end if
+      hasERDM = 1_c_int32_t
+      pEActiveRDM1 = c_loc(state%eActiveRDM1(1))
+      pEActiveRDM2 = c_loc(state%eActiveRDM2(1))
     end if
 
     dctx = openlowdin_aim_direct_ctx_create( &
@@ -141,7 +167,11 @@ contains
         pEExp, &
         int(state%nEMO, c_int32_t), &
         pEOcc, &
-        pEC)
+        pEC, &
+        hasERDM, &
+        int(state%nEActive, c_int32_t), &
+        pEActiveRDM1, &
+        pEActiveRDM2)
 
     if (.not. c_associated(dctx)) then
       if (present(statusOut)) statusOut = -2

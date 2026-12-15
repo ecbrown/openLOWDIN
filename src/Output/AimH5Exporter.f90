@@ -54,6 +54,14 @@ module AimH5Exporter_
       type(c_ptr) :: openlowdin_aim_h5_doc_create
     end function openlowdin_aim_h5_doc_create
 
+    function openlowdin_aim_h5_doc_set_active_2rdm(doc_ptr, n_active, rdm2) &
+        bind(C, name="openlowdin_aim_h5_doc_set_active_2rdm")
+      import :: c_ptr, c_int32_t
+      type(c_ptr), value :: doc_ptr, rdm2
+      integer(c_int32_t), value :: n_active
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_set_active_2rdm
+    end function openlowdin_aim_h5_doc_set_active_2rdm
+
     function openlowdin_aim_h5_doc_add_species( &
         doc_ptr, symbol, statistics, mass_me, charge, spin, n_particles, &
         n_prims, prim_xyz, prim_lxyz, prim_exp, n_orb, mo_occ, mo_prim_c, &
@@ -177,6 +185,20 @@ contains
     if (.not. c_associated(doc)) then
       if (present(statusOut)) statusOut = -2
       return
+    end if
+
+    if (state%hasActiveERDM) then
+      if (state%nEActive <= 0 .or. .not. allocated(state%eActiveRDM2)) then
+        rc = -1_c_int32_t
+      else
+        rc = openlowdin_aim_h5_doc_set_active_2rdm( &
+            doc, int(state%nEActive, c_int32_t), c_loc(state%eActiveRDM2(1)))
+      end if
+      if (rc /= 0_c_int32_t) then
+        call openlowdin_aim_h5_doc_destroy(doc)
+        if (present(statusOut)) statusOut = int(rc)
+        return
+      end if
     end if
 
     rc = 0_c_int32_t

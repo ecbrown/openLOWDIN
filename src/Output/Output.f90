@@ -38,12 +38,13 @@ module Output_
   use Matrix_
   use InputOutput_
   use OutputBuilder_
-  use AimWfxExporter_
-  use AimH5Exporter_
-  use AimDirectBridge_
+  use AimWfxExporter_, only : AimWfxExporter_autoExportFromEnv
+  use AimH5Exporter_, only : AimH5Exporter_autoExportFromEnv
+  use AimDirectBridge_, only : AimDirectBridge_autoRunFromEnv
   use Stopwatch_
   implicit none
 
+  private
   public Output_main, Output_autoExportAIM
 
 contains

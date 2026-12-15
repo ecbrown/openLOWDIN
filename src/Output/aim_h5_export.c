@@ -71,6 +71,10 @@ typedef struct ol_aim_h5_doc {
     int32_t *e_mo_spin;       /* [n_e_mo] */
     double  *e_mo_coeffs;     /* [n_e_mo * n_e_prims] */
 
+    int32_t  has_e_active_2rdm;
+    int32_t  n_e_active;
+    double  *e_active_rdm2;   /* [n_e_active^4], row-major */
+
     int32_t  n_species;
     int32_t  cap_species;
     ol_species_rec *species;
@@ -202,6 +206,31 @@ fail:
     return NULL;
 }
 
+int32_t openlowdin_aim_h5_doc_set_active_2rdm(
+    void *doc_ptr, int32_t n_active, const double *rdm2)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    size_t n, n2, n4;
+    double *copy;
+    if (!doc || !doc->has_electrons || n_active <= 0 || n_active > 64 ||
+        n_active != doc->n_e_mo || !rdm2) return -1;
+    n = (size_t)n_active;
+    if (n > SIZE_MAX / n) return -1;
+    n2 = n * n;
+    if (n2 > SIZE_MAX / n2 || n2 * n2 > SIZE_MAX / sizeof(double)) return -1;
+    n4 = n2 * n2;
+    for (size_t i = 0; i < n4; ++i) {
+        if (!isfinite(rdm2[i])) return -1;
+    }
+    copy = (double *)ol_dup_bytes(rdm2, n4 * sizeof(double));
+    if (!copy) return -2;
+    free(doc->e_active_rdm2);
+    doc->e_active_rdm2 = copy;
+    doc->n_e_active = n_active;
+    doc->has_e_active_2rdm = 1;
+    return 0;
+}
+
 int32_t openlowdin_aim_h5_doc_add_species(
     void *doc_ptr,
     const char *symbol,
@@ -326,6 +355,7 @@ void openlowdin_aim_h5_doc_destroy(void *doc_ptr)
     free(doc->e_mo_energy);
     free(doc->e_mo_spin);
     free(doc->e_mo_coeffs);
+    free(doc->e_active_rdm2);
     free(doc);
 }
 
@@ -589,6 +619,26 @@ static int ol_write_h5_locked(const ol_aim_h5_doc *doc, const char *tmp_path)
              ol_put_i32_scalar(g_sys, "n_beta_electrons", doc->n_beta) &&
              ol_put_i32_scalar(g_sys, "multiplicity", doc->multiplicity) &&
              ol_put_str_scalar(g_sys, "aim_extended_wfx_version", "AIM-WFX-3.0");
+    }
+
+    if (ok && doc->has_e_active_2rdm && doc->n_e_active > 0 && doc->e_active_rdm2) {
+        hid_t ga2 = ol_group_create(g_rdm, "active_2rdm");
+        int32_t active_idx[64], state_idx[1] = {0};
+        int32_t n = doc->n_e_active;
+        hsize_t da[1] = {(hsize_t)n};
+        hsize_t ds[1] = {1u};
+        hsize_t dt[5] = {1u, (hsize_t)n, (hsize_t)n, (hsize_t)n, (hsize_t)n};
+        if (ga2 < 0 || n > 64) {
+            ok = 0;
+        } else {
+            for (int32_t i = 0; i < n; ++i) active_idx[i] = i;
+            ok = ol_put_i32_scalar(ga2, "n_active", n) &&
+                 ol_put_i32_arr(ga2, "active_mo_indices", 1, da, active_idx) &&
+                 ol_put_i32_scalar(ga2, "block_count", 1) &&
+                 ol_put_i32_arr(ga2, "state_index", 1, ds, state_idx) &&
+                 ol_put_f64_arr(ga2, "tensors", 5, dt, doc->e_active_rdm2);
+        }
+        if (ga2 >= 0) H5Gclose(ga2);
     }
 
     if (ok && doc->has_electrons && doc->n_e_prims > 0 && doc->n_e_mo > 0) {
