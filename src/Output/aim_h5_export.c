@@ -1,3 +1,6 @@
+/* Copyright (C) 2026 Eric C. Brown
+ * Part of openLOWDIN; distributed under the GNU General Public License, version 3 (see LICENSE). */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include <math.h>
