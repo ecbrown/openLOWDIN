@@ -76,6 +76,7 @@ module GASSCF_
     real(8), allocatable :: rdm1State(:, :, :)
     real(8), allocatable :: rdm2Act(:, :, :, :) !! state-averaged active-only 2-RDM
     real(8), allocatable :: rdm2ActR1(:, :, :, :) !! target-root active-only 2-RDM
+    real(8), allocatable :: rdm2ActState(:, :, :, :, :) !! root-specific active-only 2-RDM
     real(8), allocatable :: fockGen(:, :)
     real(8), allocatable :: gradOrb(:, :)
     real(8), allocatable :: g4(:, :, :, :)     !! (nOrb, nOrb, nOrb, nOrb)
@@ -85,6 +86,7 @@ module GASSCF_
     real(8), allocatable :: g4(:, :, :, :)       !! (nOrb_s, nOrb_s, nOrb_t, nOrb_t)
     real(8), allocatable :: rdm2ActSA(:, :, :, :) !! (nAct_s, nAct_s, nAct_t, nAct_t)
     real(8), allocatable :: rdm2ActR1(:, :, :, :) !! root-1 / target state pair 2-RDM
+    real(8), allocatable :: rdm2ActState(:, :, :, :, :) !! root-specific active-only pair 2-RDM
   end type GASInterData
 
   public :: GASSCF_main
@@ -951,7 +953,7 @@ contains
 
     integer :: s, t, a, b, root, totalDiff, p, q, u, v, d, du
     integer :: diffS(nSp), pp1(nSp), qq1(nSp), pp2(nSp), qq2(nSp)
-    real(8) :: phS(nSp), wDen, wR1, fac, pf
+    real(8) :: phS(nSp), wDen, wR1, wRoot, fac, pf
     integer :: s1Idx, s2Idx
 
     do s = 1, nSp
@@ -961,6 +963,10 @@ contains
       sp(s)%rdm1SA = 0.0_8
       sp(s)%rdm2Act = 0.0_8
       sp(s)%rdm2ActR1 = 0.0_8
+      if (allocated(sp(s)%rdm2ActState)) deallocate (sp(s)%rdm2ActState)
+      allocate (sp(s)%rdm2ActState(max(1, sp(s)%nAct), max(1, sp(s)%nAct), &
+                                    max(1, sp(s)%nAct), max(1, sp(s)%nAct), nRoots))
+      sp(s)%rdm2ActState = 0.0_8
       do root = 1, nRoots
         do p = 1, sp(s)%nCore
           sp(s)%rdm1State(p, p, root) = 1.0_8
@@ -972,10 +978,14 @@ contains
       do t = s + 1, nSp
         if (allocated(inter(s, t)%rdm2ActSA)) deallocate (inter(s, t)%rdm2ActSA)
         if (allocated(inter(s, t)%rdm2ActR1)) deallocate (inter(s, t)%rdm2ActR1)
+        if (allocated(inter(s, t)%rdm2ActState)) deallocate (inter(s, t)%rdm2ActState)
         allocate (inter(s, t)%rdm2ActSA(max(1, sp(s)%nAct), max(1, sp(s)%nAct), max(1, sp(t)%nAct), max(1, sp(t)%nAct)))
         allocate (inter(s, t)%rdm2ActR1(max(1, sp(s)%nAct), max(1, sp(s)%nAct), max(1, sp(t)%nAct), max(1, sp(t)%nAct)))
+        allocate (inter(s, t)%rdm2ActState(max(1, sp(s)%nAct), max(1, sp(s)%nAct), &
+                                            max(1, sp(t)%nAct), max(1, sp(t)%nAct), nRoots))
         inter(s, t)%rdm2ActSA = 0.0_8
         inter(s, t)%rdm2ActR1 = 0.0_8
+        inter(s, t)%rdm2ActState = 0.0_8
       end do
     end do
 
@@ -1010,6 +1020,11 @@ contains
               if (d > 1) then
                 sp(s)%rdm2Act(p, p, p, p) = sp(s)%rdm2Act(p, p, p, p) + wDen*(real(d, 8)*(d - 1))
                 sp(s)%rdm2ActR1(p, p, p, p) = sp(s)%rdm2ActR1(p, p, p, p) + wR1*(real(d, 8)*(d - 1))
+                do root = 1, nRoots
+                  wRoot = ciVecs(a, root)*ciVecs(b, root)
+                  sp(s)%rdm2ActState(p, p, p, p, root) = sp(s)%rdm2ActState(p, p, p, p, root) + &
+                    wRoot*(real(d, 8)*(d - 1))
+                end do
               end if
               do q = p + 1, sp(s)%nAct
                 du = sp(s)%stringsOcc(q, prodIdx(s, a))
@@ -1018,11 +1033,25 @@ contains
                 sp(s)%rdm2Act(q, q, p, p) = sp(s)%rdm2Act(q, q, p, p) + wDen*(real(d, 8)*du)
                 sp(s)%rdm2ActR1(p, p, q, q) = sp(s)%rdm2ActR1(p, p, q, q) + wR1*(real(d, 8)*du)
                 sp(s)%rdm2ActR1(q, q, p, p) = sp(s)%rdm2ActR1(q, q, p, p) + wR1*(real(d, 8)*du)
+                do root = 1, nRoots
+                  wRoot = ciVecs(a, root)*ciVecs(b, root)
+                  sp(s)%rdm2ActState(p, p, q, q, root) = sp(s)%rdm2ActState(p, p, q, q, root) + &
+                    wRoot*(real(d, 8)*du)
+                  sp(s)%rdm2ActState(q, q, p, p, root) = sp(s)%rdm2ActState(q, q, p, p, root) + &
+                    wRoot*(real(d, 8)*du)
+                end do
                 pf = merge(1.0_8, -1.0_8, sp(s)%isBoson)
                 sp(s)%rdm2Act(p, q, q, p) = sp(s)%rdm2Act(p, q, q, p) + pf*wDen*(real(d, 8)*du)
                 sp(s)%rdm2Act(q, p, p, q) = sp(s)%rdm2Act(q, p, p, q) + pf*wDen*(real(d, 8)*du)
                 sp(s)%rdm2ActR1(p, q, q, p) = sp(s)%rdm2ActR1(p, q, q, p) + pf*wR1*(real(d, 8)*du)
                 sp(s)%rdm2ActR1(q, p, p, q) = sp(s)%rdm2ActR1(q, p, p, q) + pf*wR1*(real(d, 8)*du)
+                do root = 1, nRoots
+                  wRoot = ciVecs(a, root)*ciVecs(b, root)
+                  sp(s)%rdm2ActState(p, q, q, p, root) = sp(s)%rdm2ActState(p, q, q, p, root) + &
+                    pf*wRoot*(real(d, 8)*du)
+                  sp(s)%rdm2ActState(q, p, p, q, root) = sp(s)%rdm2ActState(q, p, p, q, root) + &
+                    pf*wRoot*(real(d, 8)*du)
+                end do
               end do
               do t = s + 1, nSp
                 do q = 1, sp(t)%nAct
@@ -1030,6 +1059,11 @@ contains
                   if (du == 0) cycle
                   inter(s, t)%rdm2ActSA(p, p, q, q) = inter(s, t)%rdm2ActSA(p, p, q, q) + wDen*(real(d, 8)*du)
                   inter(s, t)%rdm2ActR1(p, p, q, q) = inter(s, t)%rdm2ActR1(p, p, q, q) + wR1*(real(d, 8)*du)
+                  do root = 1, nRoots
+                    wRoot = ciVecs(a, root)*ciVecs(b, root)
+                    inter(s, t)%rdm2ActState(p, p, q, q, root) = &
+                      inter(s, t)%rdm2ActState(p, p, q, q, root) + wRoot*(real(d, 8)*du)
+                  end do
                 end do
               end do
             end do
@@ -1058,6 +1092,11 @@ contains
             pf = merge(1.0_8, -1.0_8, sp(s1Idx)%isBoson)
             call gasscf_accum_rdm2_ss_sym(sp(s1Idx)%rdm2Act, p, q, u, u, wDen*phS(s1Idx)*real(d, 8), pf)
             call gasscf_accum_rdm2_ss_sym(sp(s1Idx)%rdm2ActR1, p, q, u, u, wR1*phS(s1Idx)*real(d, 8), pf)
+            do root = 1, nRoots
+              wRoot = ciVecs(a, root)*ciVecs(b, root)
+              call gasscf_accum_rdm2_ss_sym(sp(s1Idx)%rdm2ActState(:, :, :, :, root), p, q, u, u, &
+                wRoot*phS(s1Idx)*real(d, 8), pf)
+            end do
           end do
           do t = 1, nSp
             if (t == s1Idx) cycle
@@ -1069,11 +1108,25 @@ contains
                 inter(s1Idx, t)%rdm2ActSA(q, p, u, u) = inter(s1Idx, t)%rdm2ActSA(q, p, u, u) + wDen*phS(s1Idx)*real(d, 8)
                 inter(s1Idx, t)%rdm2ActR1(p, q, u, u) = inter(s1Idx, t)%rdm2ActR1(p, q, u, u) + wR1*phS(s1Idx)*real(d, 8)
                 inter(s1Idx, t)%rdm2ActR1(q, p, u, u) = inter(s1Idx, t)%rdm2ActR1(q, p, u, u) + wR1*phS(s1Idx)*real(d, 8)
+                do root = 1, nRoots
+                  wRoot = ciVecs(a, root)*ciVecs(b, root)*phS(s1Idx)*real(d, 8)
+                  inter(s1Idx, t)%rdm2ActState(p, q, u, u, root) = &
+                    inter(s1Idx, t)%rdm2ActState(p, q, u, u, root) + wRoot
+                  inter(s1Idx, t)%rdm2ActState(q, p, u, u, root) = &
+                    inter(s1Idx, t)%rdm2ActState(q, p, u, u, root) + wRoot
+                end do
               else
                 inter(t, s1Idx)%rdm2ActSA(u, u, p, q) = inter(t, s1Idx)%rdm2ActSA(u, u, p, q) + wDen*phS(s1Idx)*real(d, 8)
                 inter(t, s1Idx)%rdm2ActSA(u, u, q, p) = inter(t, s1Idx)%rdm2ActSA(u, u, q, p) + wDen*phS(s1Idx)*real(d, 8)
                 inter(t, s1Idx)%rdm2ActR1(u, u, p, q) = inter(t, s1Idx)%rdm2ActR1(u, u, p, q) + wR1*phS(s1Idx)*real(d, 8)
                 inter(t, s1Idx)%rdm2ActR1(u, u, q, p) = inter(t, s1Idx)%rdm2ActR1(u, u, q, p) + wR1*phS(s1Idx)*real(d, 8)
+                do root = 1, nRoots
+                  wRoot = ciVecs(a, root)*ciVecs(b, root)*phS(s1Idx)*real(d, 8)
+                  inter(t, s1Idx)%rdm2ActState(u, u, p, q, root) = &
+                    inter(t, s1Idx)%rdm2ActState(u, u, p, q, root) + wRoot
+                  inter(t, s1Idx)%rdm2ActState(u, u, q, p, root) = &
+                    inter(t, s1Idx)%rdm2ActState(u, u, q, p, root) + wRoot
+                end do
               end if
             end do
           end do
@@ -1097,6 +1150,11 @@ contains
                  pp1(s1Idx), qq1(s1Idx), pp2(s1Idx), qq2(s1Idx), wDen*phS(s1Idx), pf)
             call gasscf_accum_rdm2_ss_2diff(sp(s1Idx)%rdm2ActR1, sp(s1Idx)%isBoson, &
                  pp1(s1Idx), qq1(s1Idx), pp2(s1Idx), qq2(s1Idx), wR1*phS(s1Idx), pf)
+            do root = 1, nRoots
+              wRoot = ciVecs(a, root)*ciVecs(b, root)
+              call gasscf_accum_rdm2_ss_2diff(sp(s1Idx)%rdm2ActState(:, :, :, :, root), sp(s1Idx)%isBoson, &
+                   pp1(s1Idx), qq1(s1Idx), pp2(s1Idx), qq2(s1Idx), wRoot*phS(s1Idx), pf)
+            end do
           else
             p = pp1(s1Idx); q = qq1(s1Idx)
             u = pp1(s2Idx); v = qq1(s2Idx)
@@ -1105,6 +1163,13 @@ contains
             inter(s1Idx, s2Idx)%rdm2ActSA(q, p, v, u) = inter(s1Idx, s2Idx)%rdm2ActSA(q, p, v, u) + wDen*pf
             inter(s1Idx, s2Idx)%rdm2ActR1(p, q, u, v) = inter(s1Idx, s2Idx)%rdm2ActR1(p, q, u, v) + wR1*pf
             inter(s1Idx, s2Idx)%rdm2ActR1(q, p, v, u) = inter(s1Idx, s2Idx)%rdm2ActR1(q, p, v, u) + wR1*pf
+            do root = 1, nRoots
+              wRoot = ciVecs(a, root)*ciVecs(b, root)*pf
+              inter(s1Idx, s2Idx)%rdm2ActState(p, q, u, v, root) = &
+                inter(s1Idx, s2Idx)%rdm2ActState(p, q, u, v, root) + wRoot
+              inter(s1Idx, s2Idx)%rdm2ActState(q, p, v, u, root) = &
+                inter(s1Idx, s2Idx)%rdm2ActState(q, p, v, u, root) + wRoot
+            end do
           end if
         end if
       end do
@@ -1607,7 +1672,8 @@ contains
     end do
     close (ciUnit)
 
-    !! 2. Write structured checkpoint with state-averaged GAS data and target-root 1-/2-RDMs.
+    !! 2. Write structured checkpoint with legacy target-root blocks followed by
+    !!    versioned root-resolved 1-/2-RDM data for AIM archive consumers.
     gasUnit = 31
     open (unit=gasUnit, file="lowdin.gasscf", status="replace", form="unformatted")
     write (gasUnit) nSp, nRoots, targetRoot, nIter, converged
@@ -1629,6 +1695,21 @@ contains
         if (sp(s)%nAct > 0 .and. sp(t)%nAct > 0) then
           write (gasUnit) inter(s, t)%rdm2ActSA
           write (gasUnit) inter(s, t)%rdm2ActR1
+        end if
+      end do
+    end do
+    write (gasUnit) "AIMRDM01"
+    write (gasUnit) 1
+    do s = 1, nSp
+      write (gasUnit) sp(s)%rdm1State(:, :, 1:nRoots)
+    end do
+    do s = 1, nSp
+      if (sp(s)%nAct > 0) write (gasUnit) sp(s)%rdm2ActState(:, :, :, :, 1:nRoots)
+    end do
+    do s = 1, nSp
+      do t = s + 1, nSp
+        if (sp(s)%nAct > 0 .and. sp(t)%nAct > 0) then
+          write (gasUnit) inter(s, t)%rdm2ActState(:, :, :, :, 1:nRoots)
         end if
       end do
     end do
@@ -1655,6 +1736,7 @@ contains
       if (allocated(sp(s)%rdm1State)) deallocate (sp(s)%rdm1State)
       if (allocated(sp(s)%rdm2Act)) deallocate (sp(s)%rdm2Act)
       if (allocated(sp(s)%rdm2ActR1)) deallocate (sp(s)%rdm2ActR1)
+      if (allocated(sp(s)%rdm2ActState)) deallocate (sp(s)%rdm2ActState)
       if (allocated(sp(s)%fockGen)) deallocate (sp(s)%fockGen)
       if (allocated(sp(s)%gradOrb)) deallocate (sp(s)%gradOrb)
       if (allocated(sp(s)%g4)) deallocate (sp(s)%g4)
@@ -1662,6 +1744,7 @@ contains
         if (allocated(inter(s, t)%g4)) deallocate (inter(s, t)%g4)
         if (allocated(inter(s, t)%rdm2ActSA)) deallocate (inter(s, t)%rdm2ActSA)
         if (allocated(inter(s, t)%rdm2ActR1)) deallocate (inter(s, t)%rdm2ActR1)
+        if (allocated(inter(s, t)%rdm2ActState)) deallocate (inter(s, t)%rdm2ActState)
       end do
     end do
   end subroutine gasscf_cleanup

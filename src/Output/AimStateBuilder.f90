@@ -28,6 +28,100 @@ module AimStateBuilder_
   use ContractedGaussian_
   implicit none
 
+  !! Distinguish the native-MO 1-RDM archive from the selected legacy WFX
+  !! primitive-orbital 1-RDM, whose compatibility token remains CI_UNRELAXED.
+  character(*), parameter :: GASSCF_RDM_1_DENSITY_KIND = "GASSCF_NATIVE_CI_UNRELAXED"
+  character(*), parameter :: GASSCF_RDM_DENSITY_KIND = "CI_UNRELAXED"
+
+  type, public :: AimBasisShellArchive
+    integer :: nRecords = 0
+    integer :: nPrimitives = 0
+    integer, allocatable :: center(:)                  !! 1-based WFX index; species-local for quantum species
+    integer, allocatable :: angularMomentum(:)
+    integer, allocatable :: isCartesian(:)
+    integer, allocatable :: groupIndex(:)              !! zero-based native shell group
+    integer, allocatable :: coefficientsAreNormalized(:)
+    integer, allocatable :: primitiveOffsets(:)        !! zero-based
+    real(8), allocatable :: exponents(:)
+    real(8), allocatable :: contractionCoefficients(:) !! raw input coefficients
+  end type AimBasisShellArchive
+
+  type, public :: AimRDMStateExport
+    integer(8) :: stateID = -1_8
+    integer(8) :: nativeRoot = -1_8
+    integer(8) :: ensembleID = -1_8
+    integer :: rootIndexBase = 1
+    integer :: rootResolved = 1
+    integer :: hasEnsembleID = 1
+    integer :: ensembleMember = 0
+    integer :: hasEnsembleMember = 1
+    integer :: hasMultiplicity = 0
+    integer :: multiplicity = 0
+    integer :: hasSpinProjection = 0
+    real(8) :: spinProjection = 0.0_8
+    integer :: hasEnergy = 1
+    real(8) :: energy = 0.0_8
+    integer :: hasEnsembleWeight = 1
+    real(8) :: ensembleWeight = 0.0_8
+    integer :: solved = 1
+    integer :: converged = 0
+    integer :: selected = 0
+    character(64) :: producer = "openLOWDIN"
+    character(64) :: method = "APMO-SA-GASSCF"
+    character(64) :: symmetry = "UNRESOLVED"
+    character(64) :: spinSector = "UNRESOLVED"
+    character(128) :: label = ""
+    character(128) :: ensembleLabel = "SA-GASSCF state-average ensemble"
+    character(256) :: dataStatus = &
+      "Point-group symmetry and total-spin multiplicity unresolved; active-space 2-RDM coverage is explicit."
+  end type AimRDMStateExport
+
+  type, public :: AimRDMBasisRootExport
+    character(128) :: basisID = ""
+    integer(8) :: nFunctions = 0_8
+  end type AimRDMBasisRootExport
+
+  type, public :: AimRDMRecordExport
+    integer(8) :: recordID = -1_8
+    integer(8) :: braStateID = -1_8
+    integer(8) :: ketStateID = -1_8
+    integer :: rank = 0
+    integer :: nAxes = 0
+    character(64) :: speciesAxis(4) = ""
+    character(128) :: basisAxis(4) = ""
+    character(32) :: spinAxis(4) = ""
+    integer(8) :: dimensions(4) = 0_8
+    integer(8) :: valueCount = 0_8
+    character(64) :: densityKind = "CI_UNRELAXED"
+    character(32) :: normalization = "PARTICLE_COUNTING"
+    character(32) :: basisScope = ""
+    character(32) :: representation = "dense_real_row_major"
+    character(48) :: indexConvention = "aim.rdm.normal_ordered.v1"
+    character(64) :: sourceIndexConvention = ""
+    integer(8) :: sourceAxisPermutation(4) = 0_8
+    character(32) :: metricConvention = "orthonormal_delta"
+    character(128) :: label = ""
+    integer :: hasTrace = 1
+    real(8) :: traceReal = 0.0_8
+    real(8) :: traceImag = 0.0_8
+    integer :: hasExpectedTrace = 1
+    real(8) :: expectedTraceReal = 0.0_8
+    real(8) :: expectedTraceImag = 0.0_8
+    real(8) :: traceTolerance = 1.0D-8
+    integer :: traceVerified = 1
+    real(8), allocatable :: realValues(:)
+  end type AimRDMRecordExport
+
+  type, public :: AimRDMCoverageExport
+    integer(8) :: stateID = -1_8
+    integer :: rank = 0
+    integer :: speciesCount = 0
+    character(64) :: speciesLeg(2) = ""
+    character(64) :: densityKind = "CI_UNRELAXED"
+    character(32) :: status = ""
+    character(192) :: reason = ""
+  end type AimRDMCoverageExport
+
   type, public :: AimSpeciesExport
     character(32) :: symbol = ""
     character(32) :: name = ""
@@ -43,6 +137,7 @@ module AimStateBuilder_
     integer, allocatable :: primType(:)         !! (nPrims) Keith 1..84
     integer, allocatable :: primLXYZ(:, :)      !! (3, nPrims)
     real(8), allocatable :: primExp(:)          !! (nPrims)
+    type(AimBasisShellArchive) :: basisShells
     integer :: nOrb = 0
     real(8), allocatable :: moOcc(:)            !! (nOrb)
     real(8), allocatable :: moPrimC(:, :)       !! (nPrims, nOrb)
@@ -73,6 +168,9 @@ module AimStateBuilder_
     integer, allocatable :: ePrimType(:)        !! (nEPrims) Keith 1..84
     integer, allocatable :: ePrimLXYZ(:, :)     !! (3, nEPrims)
     real(8), allocatable :: ePrimExp(:)         !! (nEPrims)
+    logical :: hasSeparateElectronBasisShells = .false.
+    type(AimBasisShellArchive) :: eBasisShells
+    type(AimBasisShellArchive) :: eBetaBasisShells
     integer :: nEMO = 0
     real(8), allocatable :: eMOOcc(:)           !! (nEMO)
     real(8), allocatable :: eMOEnergy(:)        !! (nEMO)
@@ -82,6 +180,14 @@ module AimStateBuilder_
     integer :: nEActive = 0
     real(8), allocatable :: eActiveRDM1(:)       !! row-major [nEActive^2]
     real(8), allocatable :: eActiveRDM2(:)       !! row-major [nEActive^4]
+    integer :: rdmStateCount = 0
+    type(AimRDMStateExport), allocatable :: rdmStates(:)
+    integer :: rdmBasisRootCount = 0
+    type(AimRDMBasisRootExport), allocatable :: rdmBasisRoots(:)
+    integer :: rdmRecordCount = 0
+    type(AimRDMRecordExport), allocatable :: rdmRecords(:)
+    integer :: rdmCoverageCount = 0
+    type(AimRDMCoverageExport), allocatable :: rdmCoverage(:)
     integer :: nQSpecies = 0                    !! non-electronic quantum species count
     type(AimSpeciesExport), allocatable :: qSpecies(:)
   end type AimExportState
@@ -93,6 +199,14 @@ module AimStateBuilder_
   type, private :: RDM4Box
     real(8), allocatable :: p(:, :, :, :)
   end type RDM4Box
+
+  type, private :: InterRDM5Box
+    real(8), allocatable :: p(:, :, :, :, :)
+  end type InterRDM5Box
+
+  type, private :: RDM5Box
+    real(8), allocatable :: p(:, :, :, :, :)
+  end type RDM5Box
 
   public :: &
     AimStateBuilder_build, &
@@ -313,6 +427,134 @@ contains
     cap = newCap
   end subroutine aim_grow_unfold
 
+  subroutine aim_collect_basis_shells(speciesID, nAtoms, atomXYZ, atomicZ, archive, speciesLocal)
+    implicit none
+    integer, intent(in) :: speciesID
+    integer, intent(inout) :: nAtoms
+    real(8), allocatable, intent(inout) :: atomXYZ(:, :), atomicZ(:)
+    type(AimBasisShellArchive), intent(out) :: archive
+    logical, intent(in), optional :: speciesLocal
+
+    integer :: g, c, i, j, nRecords, nPrimitives, groupCount, centerIndex, sourceID
+    integer, allocatable :: sourceShellID(:), sourceParticle(:)
+    logical :: useSpeciesLocalCenters
+    useSpeciesLocalCenters = .false.
+    if (present(speciesLocal)) useSpeciesLocalCenters = speciesLocal
+    nRecords = 0
+    nPrimitives = 0
+    do g = 1, size(MolecularSystem_instance%species(speciesID)%particles)
+      do c = 1, size(MolecularSystem_instance%species(speciesID)%particles(g)%basis%contraction)
+        associate (cg => MolecularSystem_instance%species(speciesID)%particles(g)%basis%contraction(c))
+          if (cg%length > 0) then
+            nRecords = nRecords + 1
+            nPrimitives = nPrimitives + cg%length
+          end if
+        end associate
+      end do
+    end do
+
+    archive%nRecords = nRecords
+    archive%nPrimitives = nPrimitives
+    if (nRecords <= 0 .or. nPrimitives <= 0) return
+
+    allocate (archive%center(nRecords), archive%angularMomentum(nRecords), archive%isCartesian(nRecords))
+    allocate (archive%groupIndex(nRecords), archive%coefficientsAreNormalized(nRecords))
+    allocate (archive%primitiveOffsets(nRecords + 1), archive%exponents(nPrimitives))
+    allocate (archive%contractionCoefficients(nPrimitives), sourceShellID(nRecords), sourceParticle(nRecords))
+
+    i = 0
+    j = 0
+    groupCount = 0
+    archive%primitiveOffsets(1) = 0
+    do g = 1, size(MolecularSystem_instance%species(speciesID)%particles)
+      do c = 1, size(MolecularSystem_instance%species(speciesID)%particles(g)%basis%contraction)
+        associate (cg => MolecularSystem_instance%species(speciesID)%particles(g)%basis%contraction(c))
+          if (cg%length <= 0) cycle
+          i = i + 1
+          if (useSpeciesLocalCenters) then
+            !! Each particle owns its basis; primitive indices are not center indices.
+            centerIndex = g
+          else
+            call aim_append_center(cg%origin, 0.0_8, nAtoms, atomXYZ, atomicZ, centerIndex)
+          end if
+          if (centerIndex <= 0) then
+            call Exception_stopError("Cannot map a native basis shell center", "aim_collect_basis_shells")
+          end if
+
+          archive%center(i) = centerIndex
+          archive%angularMomentum(i) = cg%angularMoment
+          archive%isCartesian(i) = 1
+          archive%coefficientsAreNormalized(i) = 0
+
+          sourceID = cg%id
+          archive%groupIndex(i) = groupCount
+          if (sourceID > 0) then
+            do j = 1, i - 1
+              if (sourceParticle(j) /= g .or. sourceShellID(j) /= sourceID) cycle
+              if (archive%center(j) /= centerIndex .or. &
+                  archive%angularMomentum(j) /= cg%angularMoment .or. &
+                  archive%isCartesian(j) /= 1 .or. &
+                  archive%primitiveOffsets(j + 1) - archive%primitiveOffsets(j) /= cg%length) cycle
+              if (any(archive%exponents(archive%primitiveOffsets(j) + 1:archive%primitiveOffsets(j + 1)) /= &
+                      cg%orbitalExponents(1:cg%length))) cycle
+              archive%groupIndex(i) = archive%groupIndex(j)
+              exit
+            end do
+          end if
+          if (archive%groupIndex(i) == groupCount) groupCount = groupCount + 1
+
+          sourceShellID(i) = sourceID
+          sourceParticle(i) = g
+          archive%exponents(archive%primitiveOffsets(i) + 1:archive%primitiveOffsets(i) + cg%length) = &
+              cg%orbitalExponents(1:cg%length)
+          archive%contractionCoefficients(archive%primitiveOffsets(i) + 1:archive%primitiveOffsets(i) + cg%length) = &
+              cg%contractionCoefficients(1:cg%length)
+          archive%primitiveOffsets(i + 1) = archive%primitiveOffsets(i) + cg%length
+        end associate
+      end do
+    end do
+    deallocate (sourceShellID, sourceParticle)
+  end subroutine aim_collect_basis_shells
+
+  logical function aim_electron_basis_shells_equal(speciesA, speciesB, archiveA, archiveB) result(equal)
+    implicit none
+    integer, intent(in) :: speciesA, speciesB
+    type(AimBasisShellArchive), intent(in) :: archiveA, archiveB
+    integer :: g, c
+
+    equal = .false.
+    if (archiveA%nRecords /= archiveB%nRecords .or. archiveA%nPrimitives /= archiveB%nPrimitives) return
+    if (archiveA%nRecords <= 0) then
+      equal = .true.
+      return
+    end if
+    if (any(archiveA%center /= archiveB%center) .or. &
+        any(archiveA%angularMomentum /= archiveB%angularMomentum) .or. &
+        any(archiveA%isCartesian /= archiveB%isCartesian) .or. &
+        any(archiveA%groupIndex /= archiveB%groupIndex) .or. &
+        any(archiveA%coefficientsAreNormalized /= archiveB%coefficientsAreNormalized) .or. &
+        any(archiveA%primitiveOffsets /= archiveB%primitiveOffsets) .or. &
+        any(archiveA%exponents /= archiveB%exponents) .or. &
+        any(archiveA%contractionCoefficients /= archiveB%contractionCoefficients)) return
+
+    if (size(MolecularSystem_instance%species(speciesA)%particles) /= &
+        size(MolecularSystem_instance%species(speciesB)%particles)) return
+    do g = 1, size(MolecularSystem_instance%species(speciesA)%particles)
+      if (size(MolecularSystem_instance%species(speciesA)%particles(g)%basis%contraction) /= &
+          size(MolecularSystem_instance%species(speciesB)%particles(g)%basis%contraction)) return
+      do c = 1, size(MolecularSystem_instance%species(speciesA)%particles(g)%basis%contraction)
+        associate (shellA => MolecularSystem_instance%species(speciesA)%particles(g)%basis%contraction(c), &
+                   shellB => MolecularSystem_instance%species(speciesB)%particles(g)%basis%contraction(c))
+          if (shellA%angularMoment /= shellB%angularMoment .or. shellA%length /= shellB%length) return
+          if (any(shellA%origin /= shellB%origin) .or. &
+              any(shellA%orbitalExponents /= shellB%orbitalExponents) .or. &
+              any(shellA%contractionCoefficients /= shellB%contractionCoefficients)) return
+        end associate
+      end do
+    end do
+    equal = .true.
+  end function aim_electron_basis_shells_equal
+
   subroutine AimStateBuilder_build(state)
     implicit none
     type(AimExportState), intent(out) :: state
@@ -320,9 +562,11 @@ contains
     integer :: nSp, s, t, i, j, a, p, q, r, u, idE, idA, idB
     integer :: wfnUnit, ciUnit, gasUnit, nCtr, nOcc, nKeep, idxCtr
     integer :: nRootsGas, targetGas, iterGas, gSpID, nOg, nCoreG, nActG, nVirtG, nGASG
+    integer :: gasVersion, gasIO
     logical :: hasWfn, hasCI, hasGasscf, convGas
     character(100) :: ciFile
     character(64) :: rootLabel
+    character(8) :: gasMagic
     character(50) :: arguments(2), spName, auxStr
     type(Matrix) :: coeffMat, noMat
     type(Vector) :: evalVec, occVec
@@ -334,11 +578,13 @@ contains
     integer :: nPrimA, nKeepA, nKeepB, qIdx
 
     !! Optional GASSCF checkpoint storage
-    integer, allocatable :: gNOrb(:), gNCore(:), gNAct(:), gNVirt(:), gNGAS(:)
-    real(8), allocatable :: gC(:, :, :), gRdm1(:, :, :), gNoRot(:, :, :), gOcc(:, :)
+    integer, allocatable :: gNOrb(:), gNCore(:), gNAct(:), gNVirt(:), gNGAS(:), gSpIDs(:)
+    real(8), allocatable :: gC(:, :, :), gRdm1(:, :, :), gRdm1Root(:, :, :, :), gNoRot(:, :, :), gOcc(:, :)
     logical, allocatable :: gHasAct(:)
     type(InterRDMBox), allocatable :: gInter(:, :)
+    type(InterRDM5Box), allocatable :: gInterRoot(:, :)
     type(RDM4Box), allocatable :: gRdm2(:)
+    type(RDM5Box), allocatable :: gRdm2Root(:)
     real(8), allocatable :: wtsGas(:), evalsGas(:)
     integer, allocatable :: gasTmp1(:), gasTmp2(:), gasTmp3(:)
     real(8), allocatable :: rdm2stSA(:, :, :, :), eig(:), vec(:, :), work(:)
@@ -429,13 +675,14 @@ contains
       do s = 1, nSp
         maxNOrb = max(maxNOrb, MolecularSystem_getTotalNumberOfContractions(s))
       end do
-      allocate (gNOrb(nSp), gNCore(nSp), gNAct(nSp), gNVirt(nSp), gNGAS(nSp), gHasAct(nSp))
+      allocate (gNOrb(nSp), gNCore(nSp), gNAct(nSp), gNVirt(nSp), gNGAS(nSp), gSpIDs(nSp), gHasAct(nSp))
       allocate (gC(maxNOrb, maxNOrb, nSp), gRdm1(maxNOrb, maxNOrb, nSp), gNoRot(maxNOrb, maxNOrb, nSp))
       allocate (gInter(nSp, nSp), gRdm2(nSp), gOcc(maxNOrb, nSp))
       gC = 0.0_8; gRdm1 = 0.0_8; gNoRot = 0.0_8; gHasAct = .false.
 
       do s = 1, nSp
         read (gasUnit) gSpID, nOg, nCoreG, nActG, nVirtG, nGASG
+        gSpIDs(s) = gSpID
         gNOrb(s) = nOg; gNCore(s) = nCoreG; gNAct(s) = nActG; gNVirt(s) = nVirtG; gNGAS(s) = nGASG
         allocate (gasTmp1(nGASG), gasTmp2(nGASG), gasTmp3(nGASG))
         read (gasUnit) gasTmp1, gasTmp2, gasTmp3
@@ -477,6 +724,42 @@ contains
           end if
         end do
       end do
+
+      !! Versioned appendix retains each solved root without changing the
+      !! historical sequential records above. Older checkpoints end here.
+      read (gasUnit, iostat=gasIO) gasMagic
+      if (gasIO == 0 .and. gasMagic == "AIMRDM01") then
+        read (gasUnit, iostat=gasIO) gasVersion
+        if (gasIO /= 0 .or. gasVersion /= 1) then
+          call Exception_stopError("Unsupported root-resolved GASSCF RDM checkpoint", "AimStateBuilder_build")
+        end if
+        allocate (gRdm1Root(maxNOrb, maxNOrb, nRootsGas, nSp), gRdm2Root(nSp), gInterRoot(nSp, nSp))
+        gRdm1Root = 0.0_8
+        do s = 1, nSp
+          read (gasUnit, iostat=gasIO) gRdm1Root(1:gNOrb(s), 1:gNOrb(s), 1:nRootsGas, s)
+          if (gasIO /= 0) call Exception_stopError("Truncated root 1-RDM GASSCF checkpoint", "AimStateBuilder_build")
+        end do
+        do s = 1, nSp
+          if (gNAct(s) > 0) then
+            allocate (gRdm2Root(s)%p(gNAct(s), gNAct(s), gNAct(s), gNAct(s), nRootsGas))
+            read (gasUnit, iostat=gasIO) gRdm2Root(s)%p
+            if (gasIO /= 0) call Exception_stopError("Truncated same-species root 2-RDM GASSCF checkpoint", &
+                                                     "AimStateBuilder_build")
+          end if
+        end do
+        do s = 1, nSp
+          do t = s + 1, nSp
+            if (gNAct(s) > 0 .and. gNAct(t) > 0) then
+              allocate (gInterRoot(s, t)%p(gNAct(s), gNAct(s), gNAct(t), gNAct(t), nRootsGas))
+              read (gasUnit, iostat=gasIO) gInterRoot(s, t)%p
+              if (gasIO /= 0) call Exception_stopError("Truncated mixed-species root 2-RDM GASSCF checkpoint", &
+                                                       "AimStateBuilder_build")
+            end if
+          end do
+        end do
+        call aim_build_gasscf_rdm_archive(state, nSp, nRootsGas, targetGas, convGas, wtsGas, evalsGas, &
+             gSpIDs, gNOrb, gNCore, gNAct, gRdm1Root, gRdm2Root, gInterRoot)
+      end if
       if (kineticGas <= 0.0_8) call Exception_stopError("Nonpositive target kinetic energy", "AimStateBuilder_build")
       state%virialRatio = 1.0_8 - state%totalEnergy/kineticGas
       close (gasUnit)
@@ -533,6 +816,7 @@ contains
       do i = 1, state%nEPrims
         call aim_append_center(primXYZ(:, i), 0.0_8, state%nAtoms, state%atomXYZ, state%atomicZ, state%ePrimCtr(i))
       end do
+      call aim_collect_basis_shells(idE, state%nAtoms, state%atomXYZ, state%atomicZ, state%eBasisShells)
       deallocate (cTmp, occTmp, eneTmp, primXYZ)
 
     else if (idA > 0 .or. idB > 0) then
@@ -583,6 +867,22 @@ contains
       do i = 1, nPrimA
         call aim_append_center(xyzA(:, i), 0.0_8, state%nAtoms, state%atomXYZ, state%atomicZ, state%ePrimCtr(i))
       end do
+      if (idA > 0) then
+        call aim_collect_basis_shells(idA, state%nAtoms, state%atomXYZ, state%atomicZ, state%eBasisShells)
+      end if
+      if (idB > 0) then
+        if (idA <= 0) then
+          call aim_collect_basis_shells(idB, state%nAtoms, state%atomXYZ, state%atomicZ, state%eBasisShells)
+        else
+          call aim_collect_basis_shells(idB, state%nAtoms, state%atomXYZ, state%atomicZ, &
+                                        state%eBetaBasisShells)
+          state%hasSeparateElectronBasisShells = &
+              .not. aim_electron_basis_shells_equal(idA, idB, state%eBasisShells, state%eBetaBasisShells)
+          if (.not. state%hasSeparateElectronBasisShells) then
+            call aim_destroy_basis_shell_archive(state%eBetaBasisShells)
+          end if
+        end if
+      end if
       if (nKeepA > 0) then
         state%eMOOcc(1:nKeepA) = occA(1:nKeepA)
         state%eMOEnergy(1:nKeepA) = eneA(1:nKeepA)
@@ -600,7 +900,13 @@ contains
       if (idA > 0) state%nAlpha = MolecularSystem_getOcupationNumber(idA)
       if (idB > 0) state%nBeta = MolecularSystem_getOcupationNumber(idB)
       state%nElectrons = real(state%nAlpha + state%nBeta, 8)
-      state%multiplicity = abs(state%nAlpha - state%nBeta) + 1
+      if (hasGasscf) then
+        !! The GASSCF determinant basis fixes M_s but is not spin adapted; do
+        !! not present 2|M_s|+1 as the total-spin multiplicity.
+        state%multiplicity = 0
+      else
+        state%multiplicity = abs(state%nAlpha - state%nBeta) + 1
+      end if
 
       if (allocated(occA)) deallocate (occA)
       if (allocated(occB)) deallocate (occB)
@@ -669,6 +975,8 @@ contains
 
         call aim_unfold_species_basis(s, nKeep, cTmp(:, 1:nKeep), qs%nPrims, qs%primCenterXYZ, &
                                       qs%primType, qs%primLXYZ, qs%primExp, qs%moPrimC)
+        call aim_collect_basis_shells(s, state%nAtoms, state%atomXYZ, state%atomicZ, qs%basisShells, &
+                                     speciesLocal=.true.)
         deallocate (cTmp, occTmp, eneTmp)
 
         !! Attach exact electron-species pair 2-RDM from APMO-SA-GASSCF when available
@@ -1237,6 +1545,374 @@ contains
     deallocate (Vs)
   end subroutine aim_build_ea_2rdm_no
 
+  integer(8) function aim_checked_rdm_value_count(dimensions, context) result(valueCount)
+    implicit none
+    integer(8), intent(in) :: dimensions(:)
+    character(*), intent(in) :: context
+    integer :: axis
+
+    valueCount = 1_8
+    do axis = 1, size(dimensions)
+      if (dimensions(axis) <= 0_8 .or. valueCount > huge(valueCount)/dimensions(axis)) then
+        call Exception_stopError("RDM tensor extent product exceeds signed 64-bit range", context)
+      end if
+      valueCount = valueCount*dimensions(axis)
+    end do
+    !! This producer allocates and indexes tensor buffers with default INTEGER
+    !! Fortran extents. Refuse larger tensors before any narrowing conversion.
+    if (valueCount > int(huge(0), 8)) then
+      call Exception_stopError("RDM tensor exceeds the supported default-INTEGER element count", context)
+    end if
+  end function aim_checked_rdm_value_count
+
+  subroutine aim_copy_gasscf_rdm2_canonical(source, record, context)
+    implicit none
+    real(8), intent(in) :: source(:, :, :, :)
+    type(AimRDMRecordExport), intent(inout) :: record
+    character(*), intent(in) :: context
+
+    integer :: p, u, q, v, idx
+    integer(8) :: dimensions(4), nValues
+
+    dimensions = [int(size(source, 1), 8), int(size(source, 3), 8), &
+                  int(size(source, 2), 8), int(size(source, 4), 8)]
+    if (any(record%dimensions(1:4) /= dimensions)) then
+      call Exception_stopError("GASSCF 2-RDM shape does not match its axis metadata", context)
+    end if
+    record%sourceIndexConvention = "openlowdin.gasscf.active_rdm2.c1a1c2a2.v1"
+    record%sourceAxisPermutation = [0_8, 2_8, 1_8, 3_8]
+    nValues = aim_checked_rdm_value_count(dimensions, context)
+    record%valueCount = nValues
+    allocate (record%realValues(int(nValues, kind=kind(0))))
+
+    !! GASSCF stores G(p,q,u,v) in operator-pair order
+    !! <a^+_p a^+_u a_v a_q>: [creation-1, annihilation-1,
+    !! creation-2, annihilation-2]. Canonical AIM row-major axes are
+    !! [p,u,q,v], so canonical-axis -> source-axis is [0,2,1,3].
+    idx = 0
+    record%traceReal = 0.0_8
+    do p = 1, size(source, 1)
+      do u = 1, size(source, 3)
+        do q = 1, size(source, 2)
+          do v = 1, size(source, 4)
+            idx = idx + 1
+            record%realValues(idx) = source(p, q, u, v)
+            if (p == q .and. u == v) record%traceReal = record%traceReal + record%realValues(idx)
+          end do
+        end do
+      end do
+    end do
+    !! The loop's diagonal predicate contracts canonical axes (0,2),(1,3).
+  end subroutine aim_copy_gasscf_rdm2_canonical
+
+  subroutine aim_verify_gasscf_rdm2_contractions(record, oneBodyLeft, oneBodyRight, &
+                                                  nLeftParticles, nRightParticles, sameSpecies, context)
+    implicit none
+    type(AimRDMRecordExport), intent(in) :: record
+    real(8), intent(in) :: oneBodyLeft(:, :), oneBodyRight(:, :)
+    integer, intent(in) :: nLeftParticles, nRightParticles
+    logical, intent(in) :: sameSpecies
+    character(*), intent(in) :: context
+
+    integer :: nLeft, nRight, p, q, u, v
+    integer(8) :: offset
+    real(8) :: contracted, expected
+
+    nLeft = size(oneBodyLeft, 1)
+    nRight = size(oneBodyRight, 1)
+    if (record%rank /= 2 .or. any(record%sourceAxisPermutation /= [0_8, 2_8, 1_8, 3_8]) .or. &
+        record%dimensions(1) /= int(nLeft, 8) .or. record%dimensions(2) /= int(nRight, 8) .or. &
+        record%dimensions(3) /= int(nLeft, 8) .or. record%dimensions(4) /= int(nRight, 8)) then
+      call Exception_stopError("GASSCF canonical 2-RDM axis metadata is inconsistent", context)
+    end if
+
+    !! For canonical Gamma[p,u,q,v], tracing leg 2 is
+    !! sum_u Gamma[p,u,q,u] = (N_2 - delta_same) gamma_1[p,q].
+    do p = 1, nLeft
+      do q = 1, nLeft
+        contracted = 0.0_8
+        do u = 1, nRight
+          offset = (((int(p - 1, 8)*nRight + (u - 1))*nLeft + (q - 1))*nRight + u)
+          contracted = contracted + record%realValues(offset)
+        end do
+        expected = real(nRightParticles - merge(1, 0, sameSpecies), 8)*oneBodyLeft(p, q)
+        if (abs(contracted - expected) > record%traceTolerance*max(1.0_8, abs(expected))) then
+          call Exception_stopError("GASSCF canonical 2-RDM contraction onto its first 1-RDM failed", context)
+        end if
+      end do
+    end do
+
+    if (sameSpecies) return
+    !! The other contraction checks the ordered mixed-species legs separately.
+    do u = 1, nRight
+      do v = 1, nRight
+        contracted = 0.0_8
+        do p = 1, nLeft
+          offset = (((int(p - 1, 8)*nRight + (u - 1))*nLeft + (p - 1))*nRight + v)
+          contracted = contracted + record%realValues(offset)
+        end do
+        expected = real(nLeftParticles, 8)*oneBodyRight(u, v)
+        if (abs(contracted - expected) > record%traceTolerance*max(1.0_8, abs(expected))) then
+          call Exception_stopError("GASSCF canonical 2-RDM contraction onto its second 1-RDM failed", context)
+        end if
+      end do
+    end do
+  end subroutine aim_verify_gasscf_rdm2_contractions
+
+  subroutine aim_build_gasscf_rdm_archive(state, nSpecies, nRoots, targetRoot, converged, weights, energies, &
+                                           speciesIDs, nOrb, nCore, nAct, rdm1Roots, rdm2Roots, interRoots)
+    implicit none
+    type(AimExportState), intent(inout) :: state
+    integer, intent(in) :: nSpecies, nRoots, targetRoot, speciesIDs(nSpecies)
+    integer, intent(in) :: nOrb(nSpecies), nCore(nSpecies), nAct(nSpecies)
+    logical, intent(in) :: converged
+    real(8), intent(in) :: weights(nRoots), energies(nRoots), rdm1Roots(:, :, :, :)
+    type(RDM5Box), intent(in) :: rdm2Roots(nSpecies)
+    type(InterRDM5Box), intent(in) :: interRoots(nSpecies, nSpecies)
+
+    integer :: nSame, nMixed, nBasis, nCoverage, root, s, t, p, q, u, v, idx, rdmIndex, coverageIndex
+    integer :: nParticles(nSpecies), nActiveParticles(nSpecies), nAlpha, nBeta
+    integer :: alphaSpecies, betaSpecies
+    logical :: hasExplicitSpinProjection
+    integer(8) :: nValues, activeExpected
+    character(64) :: speciesNames(nSpecies)
+    character(128) :: basisID, activeBasisID
+
+    nSame = count(nAct > 0)
+    nMixed = 0
+    do s = 1, nSpecies
+      do t = s + 1, nSpecies
+        if (nAct(s) > 0 .and. nAct(t) > 0) nMixed = nMixed + 1
+      end do
+    end do
+    nBasis = count(nOrb > 0) + count(nAct > 0)
+    nCoverage = nRoots * (2*nSpecies + nSpecies*(nSpecies - 1)/2)
+    state%rdmStateCount = nRoots
+    state%rdmBasisRootCount = nBasis
+    state%rdmRecordCount = nRoots * (count(nOrb > 0) + nSame + nMixed)
+    state%rdmCoverageCount = nCoverage
+    allocate (state%rdmStates(nRoots), state%rdmBasisRoots(nBasis))
+    allocate (state%rdmRecords(state%rdmRecordCount), state%rdmCoverage(nCoverage))
+
+    do s = 1, nSpecies
+      speciesNames(s) = trim(MolecularSystem_getNameOfSpecies(speciesIDs(s)))
+      nParticles(s) = MolecularSystem_getOcupationNumber(speciesIDs(s))
+      nActiveParticles(s) = nParticles(s) - nCore(s)
+    end do
+    alphaSpecies = 0
+    betaSpecies = 0
+    nAlpha = 0
+    nBeta = 0
+    do s = 1, nSpecies
+      if (trim(speciesNames(s)) == "E-ALPHA") then
+        alphaSpecies = s
+        nAlpha = nParticles(s)
+      else if (trim(speciesNames(s)) == "E-BETA") then
+        betaSpecies = s
+        nBeta = nParticles(s)
+      end if
+    end do
+    hasExplicitSpinProjection = alphaSpecies > 0 .and. betaSpecies > 0
+
+    idx = 0
+    do s = 1, nSpecies
+      if (nOrb(s) > 0) then
+        idx = idx + 1
+        write (state%rdmBasisRoots(idx)%basisID, '("openLOWDIN:species:",I0,":molecular_orbitals")') speciesIDs(s)
+        state%rdmBasisRoots(idx)%nFunctions = int(nOrb(s), 8)
+      end if
+    end do
+    do s = 1, nSpecies
+      if (nAct(s) > 0) then
+        idx = idx + 1
+        write (state%rdmBasisRoots(idx)%basisID, '("openLOWDIN:species:",I0,":active_orbitals")') speciesIDs(s)
+        state%rdmBasisRoots(idx)%nFunctions = int(nAct(s), 8)
+      end if
+    end do
+
+    rdmIndex = 0
+    coverageIndex = 0
+    do root = 1, nRoots
+      state%rdmStates(root)%stateID = int(root - 1, 8)
+      state%rdmStates(root)%nativeRoot = int(root, 8)
+      state%rdmStates(root)%ensembleID = 0_8
+      !! Every solved root participates in the requested state-average ensemble;
+      !! its raw weight is independent and may be exactly zero.
+      state%rdmStates(root)%ensembleMember = 1
+      state%rdmStates(root)%ensembleWeight = weights(root)
+      state%rdmStates(root)%energy = energies(root)
+      state%rdmStates(root)%solved = 1
+      state%rdmStates(root)%converged = merge(1, 0, converged)
+      state%rdmStates(root)%selected = merge(1, 0, root == targetRoot)
+      if (hasExplicitSpinProjection) then
+        !! The product species fixes M_s, but this determinant basis is not
+        !! spin-adapted, so it does not establish total-spin multiplicity.
+        state%rdmStates(root)%hasSpinProjection = 1
+        state%rdmStates(root)%spinProjection = 0.5_8*real(nAlpha - nBeta, 8)
+        state%rdmStates(root)%spinSector = "FIXED_M_S_ALPHA_BETA"
+      end if
+      write (state%rdmStates(root)%label, '("GASSCF native root ",I0)') root
+
+      do s = 1, nSpecies
+        coverageIndex = coverageIndex + 1
+        state%rdmCoverage(coverageIndex)%stateID = int(root - 1, 8)
+        state%rdmCoverage(coverageIndex)%rank = 1
+        state%rdmCoverage(coverageIndex)%speciesCount = 1
+        state%rdmCoverage(coverageIndex)%speciesLeg(1) = speciesNames(s)
+        state%rdmCoverage(coverageIndex)%densityKind = GASSCF_RDM_1_DENSITY_KIND
+        if (nOrb(s) <= 0) then
+          state%rdmCoverage(coverageIndex)%status = "NOT_APPLICABLE"
+          state%rdmCoverage(coverageIndex)%reason = "No orbital basis is present for this species."
+          cycle
+        end if
+
+        rdmIndex = rdmIndex + 1
+        associate (record => state%rdmRecords(rdmIndex))
+          record%recordID = int(rdmIndex - 1, 8)
+          record%braStateID = int(root - 1, 8)
+          record%ketStateID = int(root - 1, 8)
+          record%rank = 1
+          record%nAxes = 2
+          record%densityKind = GASSCF_RDM_1_DENSITY_KIND
+          record%speciesAxis(1:2) = speciesNames(s)
+          write (basisID, '("openLOWDIN:species:",I0,":molecular_orbitals")') speciesIDs(s)
+          record%basisAxis(1:2) = basisID
+          record%dimensions(1:2) = int(nOrb(s), 8)
+          record%valueCount = aim_checked_rdm_value_count(record%dimensions(1:record%nAxes), &
+                                                           "aim_build_gasscf_rdm_archive")
+          nValues = record%valueCount
+          allocate (record%realValues(int(nValues, kind=kind(0))))
+          idx = 0
+          record%traceReal = 0.0_8
+          do p = 1, nOrb(s)
+            do q = 1, nOrb(s)
+              idx = idx + 1
+              record%realValues(idx) = rdm1Roots(p, q, root, s)
+              if (p == q) record%traceReal = record%traceReal + record%realValues(idx)
+            end do
+          end do
+          record%expectedTraceReal = real(nParticles(s), 8)
+          if (abs(record%traceReal - record%expectedTraceReal) > &
+              record%traceTolerance*max(1.0_8, abs(record%expectedTraceReal))) then
+            call Exception_stopError("GASSCF root 1-RDM particle trace mismatch", "aim_build_gasscf_rdm_archive")
+          end if
+          record%basisScope = "full_basis"
+          write (record%label, '("GASSCF root ",I0," rank-1 ",A)') root, trim(speciesNames(s))
+        end associate
+        state%rdmCoverage(coverageIndex)%status = "AVAILABLE"
+        state%rdmCoverage(coverageIndex)%reason = "Exact state-specific full-basis CI 1-RDM."
+      end do
+
+      do s = 1, nSpecies
+        coverageIndex = coverageIndex + 1
+        state%rdmCoverage(coverageIndex)%stateID = int(root - 1, 8)
+        state%rdmCoverage(coverageIndex)%rank = 2
+        state%rdmCoverage(coverageIndex)%speciesCount = 2
+        state%rdmCoverage(coverageIndex)%speciesLeg(1:2) = speciesNames(s)
+        state%rdmCoverage(coverageIndex)%densityKind = GASSCF_RDM_DENSITY_KIND
+        if (nAct(s) <= 0) then
+          if (nParticles(s) < 2) then
+            state%rdmCoverage(coverageIndex)%status = "NOT_APPLICABLE"
+            state%rdmCoverage(coverageIndex)%reason = "This species has fewer than two particles."
+          else
+            state%rdmCoverage(coverageIndex)%status = "NOT_EXPORTED"
+            state%rdmCoverage(coverageIndex)%reason = "GASSCF has no active orbital basis for this species."
+          end if
+          cycle
+        end if
+
+        rdmIndex = rdmIndex + 1
+        associate (record => state%rdmRecords(rdmIndex))
+          record%recordID = int(rdmIndex - 1, 8)
+          record%braStateID = int(root - 1, 8)
+          record%ketStateID = int(root - 1, 8)
+          record%rank = 2
+          record%nAxes = 4
+          record%densityKind = GASSCF_RDM_DENSITY_KIND
+          record%speciesAxis(1:4) = speciesNames(s)
+          write (activeBasisID, '("openLOWDIN:species:",I0,":active_orbitals")') speciesIDs(s)
+          record%basisAxis(1:4) = activeBasisID
+          record%dimensions(1:4) = [int(nAct(s), 8), int(nAct(s), 8), int(nAct(s), 8), int(nAct(s), 8)]
+          call aim_copy_gasscf_rdm2_canonical(rdm2Roots(s)%p(:, :, :, :, root), record, &
+                                               "aim_build_gasscf_rdm_archive")
+          activeExpected = int(nActiveParticles(s), 8) * int(nActiveParticles(s) - 1, 8)
+          record%expectedTraceReal = real(activeExpected, 8)
+          if (abs(record%traceReal - record%expectedTraceReal) > &
+              record%traceTolerance*max(1.0_8, abs(record%expectedTraceReal))) then
+            call Exception_stopError("GASSCF root same-species active 2-RDM trace mismatch", &
+                                     "aim_build_gasscf_rdm_archive")
+          end if
+          call aim_verify_gasscf_rdm2_contractions(record, &
+               rdm1Roots(nCore(s) + 1:nCore(s) + nAct(s), nCore(s) + 1:nCore(s) + nAct(s), root, s), &
+               rdm1Roots(nCore(s) + 1:nCore(s) + nAct(s), nCore(s) + 1:nCore(s) + nAct(s), root, s), &
+               nActiveParticles(s), nActiveParticles(s), .true., "aim_build_gasscf_rdm_archive")
+          record%basisScope = "active_space"
+          write (record%label, '("GASSCF root ",I0," active rank-2 ",A)') root, trim(speciesNames(s))
+        end associate
+        state%rdmCoverage(coverageIndex)%status = "ACTIVE_SPACE_ONLY"
+        state%rdmCoverage(coverageIndex)%reason = &
+          "Exact state-specific tensor is restricted to the GASSCF active orbitals."
+      end do
+
+      do s = 1, nSpecies
+        do t = s + 1, nSpecies
+          coverageIndex = coverageIndex + 1
+          state%rdmCoverage(coverageIndex)%stateID = int(root - 1, 8)
+          state%rdmCoverage(coverageIndex)%rank = 2
+          state%rdmCoverage(coverageIndex)%speciesCount = 2
+          state%rdmCoverage(coverageIndex)%speciesLeg(1) = speciesNames(s)
+          state%rdmCoverage(coverageIndex)%speciesLeg(2) = speciesNames(t)
+          state%rdmCoverage(coverageIndex)%densityKind = GASSCF_RDM_DENSITY_KIND
+          if (nAct(s) <= 0 .or. nAct(t) <= 0) then
+            if (nParticles(s) <= 0 .or. nParticles(t) <= 0) then
+              state%rdmCoverage(coverageIndex)%status = "NOT_APPLICABLE"
+              state%rdmCoverage(coverageIndex)%reason = "At least one species has no particles."
+            else
+              state%rdmCoverage(coverageIndex)%status = "NOT_EXPORTED"
+              state%rdmCoverage(coverageIndex)%reason = &
+                "GASSCF active pair tensor is unavailable for one species."
+            end if
+            cycle
+          end if
+
+          rdmIndex = rdmIndex + 1
+          associate (record => state%rdmRecords(rdmIndex))
+            record%recordID = int(rdmIndex - 1, 8)
+            record%braStateID = int(root - 1, 8)
+            record%ketStateID = int(root - 1, 8)
+            record%rank = 2
+            record%nAxes = 4
+            record%densityKind = GASSCF_RDM_DENSITY_KIND
+            record%speciesAxis = [speciesNames(s), speciesNames(t), speciesNames(s), speciesNames(t)]
+            write (basisID, '("openLOWDIN:species:",I0,":active_orbitals")') speciesIDs(s)
+            write (activeBasisID, '("openLOWDIN:species:",I0,":active_orbitals")') speciesIDs(t)
+            record%basisAxis = [basisID, activeBasisID, basisID, activeBasisID]
+            record%dimensions = [int(nAct(s), 8), int(nAct(t), 8), int(nAct(s), 8), int(nAct(t), 8)]
+            call aim_copy_gasscf_rdm2_canonical(interRoots(s, t)%p(:, :, :, :, root), record, &
+                                                 "aim_build_gasscf_rdm_archive")
+            activeExpected = int(nActiveParticles(s), 8) * int(nActiveParticles(t), 8)
+            record%expectedTraceReal = real(activeExpected, 8)
+            if (abs(record%traceReal - record%expectedTraceReal) > &
+                record%traceTolerance*max(1.0_8, abs(record%expectedTraceReal))) then
+              call Exception_stopError("GASSCF root mixed-species active 2-RDM trace mismatch", &
+                                       "aim_build_gasscf_rdm_archive")
+            end if
+            call aim_verify_gasscf_rdm2_contractions(record, &
+                 rdm1Roots(nCore(s) + 1:nCore(s) + nAct(s), nCore(s) + 1:nCore(s) + nAct(s), root, s), &
+                 rdm1Roots(nCore(t) + 1:nCore(t) + nAct(t), nCore(t) + 1:nCore(t) + nAct(t), root, t), &
+                 nActiveParticles(s), nActiveParticles(t), .false., "aim_build_gasscf_rdm_archive")
+            record%basisScope = "active_space"
+            write (record%label, '("GASSCF root ",I0," active rank-2 ",A,";",A)') &
+              root, trim(speciesNames(s)), trim(speciesNames(t))
+          end associate
+          state%rdmCoverage(coverageIndex)%status = "ACTIVE_SPACE_ONLY"
+          state%rdmCoverage(coverageIndex)%reason = &
+            "Exact state-specific tensor is restricted to the GASSCF active orbitals."
+        end do
+      end do
+    end do
+  end subroutine aim_build_gasscf_rdm_archive
+
   subroutine AimStateBuilder_destroy(state)
     implicit none
     type(AimExportState), intent(inout) :: state
@@ -1247,6 +1923,8 @@ contains
     if (allocated(state%ePrimType)) deallocate (state%ePrimType)
     if (allocated(state%ePrimLXYZ)) deallocate (state%ePrimLXYZ)
     if (allocated(state%ePrimExp)) deallocate (state%ePrimExp)
+    call aim_destroy_basis_shell_archive(state%eBasisShells)
+    call aim_destroy_basis_shell_archive(state%eBetaBasisShells)
     if (allocated(state%eMOOcc)) deallocate (state%eMOOcc)
     if (allocated(state%eMOEnergy)) deallocate (state%eMOEnergy)
     if (allocated(state%eMOSpin)) deallocate (state%eMOSpin)
@@ -1259,6 +1937,7 @@ contains
         if (allocated(state%qSpecies(i)%primType)) deallocate (state%qSpecies(i)%primType)
         if (allocated(state%qSpecies(i)%primLXYZ)) deallocate (state%qSpecies(i)%primLXYZ)
         if (allocated(state%qSpecies(i)%primExp)) deallocate (state%qSpecies(i)%primExp)
+        call aim_destroy_basis_shell_archive(state%qSpecies(i)%basisShells)
         if (allocated(state%qSpecies(i)%moOcc)) deallocate (state%qSpecies(i)%moOcc)
         if (allocated(state%qSpecies(i)%moPrimC)) deallocate (state%qSpecies(i)%moPrimC)
         if (allocated(state%qSpecies(i)%gammaEA)) deallocate (state%qSpecies(i)%gammaEA)
@@ -1266,5 +1945,20 @@ contains
       deallocate (state%qSpecies)
     end if
   end subroutine AimStateBuilder_destroy
+
+  subroutine aim_destroy_basis_shell_archive(archive)
+    implicit none
+    type(AimBasisShellArchive), intent(inout) :: archive
+    if (allocated(archive%center)) deallocate (archive%center)
+    if (allocated(archive%angularMomentum)) deallocate (archive%angularMomentum)
+    if (allocated(archive%isCartesian)) deallocate (archive%isCartesian)
+    if (allocated(archive%groupIndex)) deallocate (archive%groupIndex)
+    if (allocated(archive%coefficientsAreNormalized)) deallocate (archive%coefficientsAreNormalized)
+    if (allocated(archive%primitiveOffsets)) deallocate (archive%primitiveOffsets)
+    if (allocated(archive%exponents)) deallocate (archive%exponents)
+    if (allocated(archive%contractionCoefficients)) deallocate (archive%contractionCoefficients)
+    archive%nRecords = 0
+    archive%nPrimitives = 0
+  end subroutine aim_destroy_basis_shell_archive
 
 end module AimStateBuilder_

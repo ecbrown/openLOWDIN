@@ -39,7 +39,12 @@ module AimH5Exporter_
         title, model, energy_hartree, virial_ratio, net_charge, n_electrons, &
         n_alpha, n_beta, multiplicity, xc_tier, pair_density_unavailable, no_exchange, &
         n_atoms, atomic_Z, atom_xyz, has_electrons, n_e_prims, e_prim_ctr_1based, &
-        e_prim_lxyz, e_prim_exp, n_e_mo, e_mo_occ, e_mo_energy, e_mo_spin, e_mo_prim_c) &
+        e_prim_lxyz, e_prim_exp, n_e_shell_records, n_e_shell_prims, e_shell_ctr_1based, &
+        e_shell_l, e_shell_cart, e_shell_group, e_shell_normalized, e_shell_offsets, &
+        e_shell_exp, e_shell_coeff, separate_e_spin_shells, n_beta_shell_records, n_beta_shell_prims, &
+        beta_shell_ctr_1based, beta_shell_l, beta_shell_cart, beta_shell_group, beta_shell_normalized, &
+        beta_shell_offsets, beta_shell_exp, beta_shell_coeff, &
+        n_e_mo, e_mo_occ, e_mo_energy, e_mo_spin, e_mo_prim_c) &
         bind(C, name="openlowdin_aim_h5_doc_create")
       import :: c_ptr, c_char, c_double, c_int32_t
       character(kind=c_char), intent(in) :: title(*)
@@ -47,9 +52,14 @@ module AimH5Exporter_
       real(c_double), value :: energy_hartree, virial_ratio, net_charge, n_electrons
       integer(c_int32_t), value :: n_alpha, n_beta, multiplicity, xc_tier
       integer(c_int32_t), value :: pair_density_unavailable, no_exchange
-      integer(c_int32_t), value :: n_atoms, has_electrons, n_e_prims, n_e_mo
+      integer(c_int32_t), value :: n_atoms, has_electrons, n_e_prims, n_e_shell_records, n_e_shell_prims
+      integer(c_int32_t), value :: separate_e_spin_shells, n_beta_shell_records, n_beta_shell_prims, n_e_mo
       type(c_ptr), value :: atomic_Z, atom_xyz
       type(c_ptr), value :: e_prim_ctr_1based, e_prim_lxyz, e_prim_exp
+      type(c_ptr), value :: e_shell_ctr_1based, e_shell_l, e_shell_cart, e_shell_group
+      type(c_ptr), value :: e_shell_normalized, e_shell_offsets, e_shell_exp, e_shell_coeff
+      type(c_ptr), value :: beta_shell_ctr_1based, beta_shell_l, beta_shell_cart, beta_shell_group
+      type(c_ptr), value :: beta_shell_normalized, beta_shell_offsets, beta_shell_exp, beta_shell_coeff
       type(c_ptr), value :: e_mo_occ, e_mo_energy, e_mo_spin, e_mo_prim_c
       type(c_ptr) :: openlowdin_aim_h5_doc_create
     end function openlowdin_aim_h5_doc_create
@@ -62,9 +72,20 @@ module AimH5Exporter_
       integer(c_int32_t) :: openlowdin_aim_h5_doc_set_active_2rdm
     end function openlowdin_aim_h5_doc_set_active_2rdm
 
+    function openlowdin_aim_h5_doc_set_state_1rdm(doc_ptr, dimension, state_index, kind, rdm1) &
+        bind(C, name="openlowdin_aim_h5_doc_set_state_1rdm")
+      import :: c_ptr, c_char, c_int32_t
+      type(c_ptr), value :: doc_ptr, rdm1
+      integer(c_int32_t), value :: dimension, state_index
+      character(kind=c_char), intent(in) :: kind(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_set_state_1rdm
+    end function openlowdin_aim_h5_doc_set_state_1rdm
+
     function openlowdin_aim_h5_doc_add_species( &
         doc_ptr, symbol, statistics, mass_me, charge, spin, n_particles, &
         n_prims, prim_xyz, prim_lxyz, prim_exp, n_orb, mo_occ, mo_prim_c, &
+        n_shell_records, n_shell_prims, shell_ctr_1based, shell_l, shell_cart, shell_group, &
+        shell_normalized, shell_offsets, shell_exp, shell_coeff, &
         has_ea_2rdm, ea_n_e_orb, ea_n_sp_orb, gamma_ea) &
         bind(C, name="openlowdin_aim_h5_doc_add_species")
       import :: c_ptr, c_char, c_double, c_int32_t
@@ -72,11 +93,88 @@ module AimH5Exporter_
       character(kind=c_char), intent(in) :: symbol(*)
       character(kind=c_char), intent(in) :: statistics(*)
       real(c_double), value :: mass_me, charge, spin, n_particles
-      integer(c_int32_t), value :: n_prims, n_orb, has_ea_2rdm, ea_n_e_orb, ea_n_sp_orb
+      integer(c_int32_t), value :: n_prims, n_orb, n_shell_records, n_shell_prims
+      integer(c_int32_t), value :: has_ea_2rdm, ea_n_e_orb, ea_n_sp_orb
       type(c_ptr), value :: prim_xyz, prim_lxyz, prim_exp
+      type(c_ptr), value :: shell_ctr_1based, shell_l, shell_cart, shell_group, shell_normalized
+      type(c_ptr), value :: shell_offsets, shell_exp, shell_coeff
       type(c_ptr), value :: mo_occ, mo_prim_c, gamma_ea
       integer(c_int32_t) :: openlowdin_aim_h5_doc_add_species
     end function openlowdin_aim_h5_doc_add_species
+
+    function openlowdin_aim_h5_doc_add_rdm_state( &
+        doc_ptr, state_id, native_root, root_index_base, root_resolved, has_ensemble_id, ensemble_id, &
+        has_ensemble_member, ensemble_member, has_multiplicity, multiplicity, has_spin_projection, spin_projection, &
+        has_energy, energy, has_ensemble_weight, ensemble_weight, solved, converged, selected, &
+        producer, method, symmetry, spin_sector, label, ensemble_label, data_status) &
+        bind(C, name="openlowdin_aim_h5_doc_add_rdm_state")
+      import :: c_ptr, c_char, c_int32_t, c_int64_t, c_double
+      type(c_ptr), value :: doc_ptr
+      integer(c_int64_t), value :: state_id, native_root, ensemble_id
+      integer(c_int32_t), value :: root_index_base, root_resolved, has_ensemble_id, has_ensemble_member
+      integer(c_int32_t), value :: ensemble_member, has_multiplicity, multiplicity, has_spin_projection
+      integer(c_int32_t), value :: has_energy, has_ensemble_weight, solved, converged, selected
+      real(c_double), value :: spin_projection, energy, ensemble_weight
+      character(kind=c_char), intent(in) :: producer(*), method(*), symmetry(*), spin_sector(*)
+      character(kind=c_char), intent(in) :: label(*), ensemble_label(*), data_status(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_state
+    end function openlowdin_aim_h5_doc_add_rdm_state
+
+    function openlowdin_aim_h5_doc_add_rdm_link( &
+        doc_ptr, state_id, record_id, rank, wfx_ordinal, density_kind, storage) &
+        bind(C, name="openlowdin_aim_h5_doc_add_rdm_link")
+      import :: c_ptr, c_char, c_int32_t, c_int64_t
+      type(c_ptr), value :: doc_ptr
+      integer(c_int64_t), value :: state_id, record_id, rank
+      integer(c_int32_t), value :: wfx_ordinal
+      character(kind=c_char), intent(in) :: density_kind(*), storage(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_link
+    end function openlowdin_aim_h5_doc_add_rdm_link
+
+    function openlowdin_aim_h5_doc_add_rdm_basis_root(doc_ptr, basis_id, n_functions) &
+        bind(C, name="openlowdin_aim_h5_doc_add_rdm_basis_root")
+      import :: c_ptr, c_char, c_int32_t, c_int64_t
+      type(c_ptr), value :: doc_ptr
+      character(kind=c_char), intent(in) :: basis_id(*)
+      integer(c_int64_t), value :: n_functions
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_basis_root
+    end function openlowdin_aim_h5_doc_add_rdm_basis_root
+
+    function openlowdin_aim_h5_doc_add_rdm_tensor( &
+        doc_ptr, record_id, state_id, rank, density_kind, normalization, basis_scope, representation, &
+        index_convention, source_index_convention, metric_convention, label, &
+        species0, basis0, spin0, dimension0, species1, basis1, spin1, dimension1, &
+        species2, basis2, spin2, dimension2, species3, basis3, spin3, dimension3, &
+        has_source_axis_permutation, permutation0, permutation1, permutation2, permutation3, &
+        value_count, real_values, has_trace, trace_real, trace_imag, has_expected_trace, &
+        expected_trace_real, expected_trace_imag, trace_tolerance, trace_verified) &
+        bind(C, name="openlowdin_aim_h5_doc_add_rdm_tensor")
+      import :: c_ptr, c_char, c_int32_t, c_int64_t, c_double
+      type(c_ptr), value :: doc_ptr, real_values
+      integer(c_int64_t), value :: record_id, state_id, rank
+      character(kind=c_char), intent(in) :: density_kind(*), normalization(*), basis_scope(*), representation(*)
+      character(kind=c_char), intent(in) :: index_convention(*), source_index_convention(*)
+      character(kind=c_char), intent(in) :: metric_convention(*), label(*)
+      character(kind=c_char), intent(in) :: species0(*), basis0(*), spin0(*)
+      character(kind=c_char), intent(in) :: species1(*), basis1(*), spin1(*)
+      character(kind=c_char), intent(in) :: species2(*), basis2(*), spin2(*)
+      character(kind=c_char), intent(in) :: species3(*), basis3(*), spin3(*)
+      integer(c_int64_t), value :: dimension0, dimension1, dimension2, dimension3
+      integer(c_int32_t), value :: has_source_axis_permutation, has_trace, has_expected_trace, trace_verified
+      integer(c_int64_t), value :: permutation0, permutation1, permutation2, permutation3, value_count
+      real(c_double), value :: trace_real, trace_imag, expected_trace_real, expected_trace_imag, trace_tolerance
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_tensor
+    end function openlowdin_aim_h5_doc_add_rdm_tensor
+
+    function openlowdin_aim_h5_doc_add_rdm_coverage( &
+        doc_ptr, state_id, rank, species0, species1, density_kind, coverage_status, reason) &
+        bind(C, name="openlowdin_aim_h5_doc_add_rdm_coverage")
+      import :: c_ptr, c_char, c_int32_t, c_int64_t
+      type(c_ptr), value :: doc_ptr
+      integer(c_int64_t), value :: state_id, rank
+      character(kind=c_char), intent(in) :: species0(*), species1(*), density_kind(*), coverage_status(*), reason(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_coverage
+    end function openlowdin_aim_h5_doc_add_rdm_coverage
 
     function openlowdin_aim_h5_doc_write(doc_ptr, out_path) &
         bind(C, name="openlowdin_aim_h5_doc_write")
@@ -108,8 +206,12 @@ contains
 
     type(c_ptr) :: doc
     type(c_ptr) :: pAtomZ, pAtomXYZ
-    type(c_ptr) :: pECtr, pELXYZ, pEExp, pEOcc, pEEne, pESpin, pEC
-    type(c_ptr) :: pSXYZ, pSLXYZ, pSExp, pSOcc, pSC, pGEA
+    type(c_ptr) :: pECtr, pELXYZ, pEExp, pEShellCtr, pEShellL, pEShellCart, pEShellGroup
+    type(c_ptr) :: pEShellNorm, pEShellOffsets, pEShellExp, pEShellCoeff
+    type(c_ptr) :: pEBShellCtr, pEBShellL, pEBShellCart, pEBShellGroup, pEBShellNorm
+    type(c_ptr) :: pEBShellOffsets, pEBShellExp, pEBShellCoeff, pEOcc, pEEne, pESpin, pEC
+    type(c_ptr) :: pSXYZ, pSLXYZ, pSExp, pSShellCtr, pSShellL, pSShellCart, pSShellGroup
+    type(c_ptr) :: pSShellNorm, pSShellOffsets, pSShellExp, pSShellCoeff, pSOcc, pSC, pGEA
     integer(c_int32_t) :: rc, hasE, pairUnavail, noExch, hasEA
     real(c_double) :: netCharge
     integer :: s, i
@@ -137,6 +239,22 @@ contains
     pECtr = c_null_ptr
     pELXYZ = c_null_ptr
     pEExp = c_null_ptr
+    pEShellCtr = c_null_ptr
+    pEShellL = c_null_ptr
+    pEShellCart = c_null_ptr
+    pEShellGroup = c_null_ptr
+    pEShellNorm = c_null_ptr
+    pEShellOffsets = c_null_ptr
+    pEShellExp = c_null_ptr
+    pEShellCoeff = c_null_ptr
+    pEBShellCtr = c_null_ptr
+    pEBShellL = c_null_ptr
+    pEBShellCart = c_null_ptr
+    pEBShellGroup = c_null_ptr
+    pEBShellNorm = c_null_ptr
+    pEBShellOffsets = c_null_ptr
+    pEBShellExp = c_null_ptr
+    pEBShellCoeff = c_null_ptr
     pEOcc = c_null_ptr
     pEEne = c_null_ptr
     pESpin = c_null_ptr
@@ -150,6 +268,27 @@ contains
       pEEne = c_loc(state%eMOEnergy(1))
       pESpin = c_loc(state%eMOSpin(1))
       pEC = c_loc(state%eMOPrimC(1, 1))
+    end if
+    if (state%eBasisShells%nRecords > 0 .and. state%eBasisShells%nPrimitives > 0) then
+      pEShellCtr = c_loc(state%eBasisShells%center(1))
+      pEShellL = c_loc(state%eBasisShells%angularMomentum(1))
+      pEShellCart = c_loc(state%eBasisShells%isCartesian(1))
+      pEShellGroup = c_loc(state%eBasisShells%groupIndex(1))
+      pEShellNorm = c_loc(state%eBasisShells%coefficientsAreNormalized(1))
+      pEShellOffsets = c_loc(state%eBasisShells%primitiveOffsets(1))
+      pEShellExp = c_loc(state%eBasisShells%exponents(1))
+      pEShellCoeff = c_loc(state%eBasisShells%contractionCoefficients(1))
+    end if
+    if (state%hasSeparateElectronBasisShells .and. state%eBetaBasisShells%nRecords > 0 .and. &
+        state%eBetaBasisShells%nPrimitives > 0) then
+      pEBShellCtr = c_loc(state%eBetaBasisShells%center(1))
+      pEBShellL = c_loc(state%eBetaBasisShells%angularMomentum(1))
+      pEBShellCart = c_loc(state%eBetaBasisShells%isCartesian(1))
+      pEBShellGroup = c_loc(state%eBetaBasisShells%groupIndex(1))
+      pEBShellNorm = c_loc(state%eBetaBasisShells%coefficientsAreNormalized(1))
+      pEBShellOffsets = c_loc(state%eBetaBasisShells%primitiveOffsets(1))
+      pEBShellExp = c_loc(state%eBetaBasisShells%exponents(1))
+      pEBShellCoeff = c_loc(state%eBetaBasisShells%contractionCoefficients(1))
     end if
 
     pairUnavail = merge(1_c_int32_t, 0_c_int32_t, state%pairDensityUnavailable)
@@ -176,6 +315,13 @@ contains
         pECtr, &
         pELXYZ, &
         pEExp, &
+        int(state%eBasisShells%nRecords, c_int32_t), &
+        int(state%eBasisShells%nPrimitives, c_int32_t), &
+        pEShellCtr, pEShellL, pEShellCart, pEShellGroup, pEShellNorm, pEShellOffsets, pEShellExp, pEShellCoeff, &
+        merge(1_c_int32_t, 0_c_int32_t, state%hasSeparateElectronBasisShells), &
+        int(state%eBetaBasisShells%nRecords, c_int32_t), &
+        int(state%eBetaBasisShells%nPrimitives, c_int32_t), &
+        pEBShellCtr, pEBShellL, pEBShellCart, pEBShellGroup, pEBShellNorm, pEBShellOffsets, pEBShellExp, pEBShellCoeff, &
         int(state%nEMO, c_int32_t), &
         pEOcc, &
         pEEne, &
@@ -188,6 +334,19 @@ contains
     end if
 
     if (state%hasActiveERDM) then
+      if (state%nEActive <= 0 .or. .not. allocated(state%eActiveRDM1)) then
+        rc = -1_c_int32_t
+      else
+        rc = openlowdin_aim_h5_doc_set_state_1rdm( &
+            doc, int(state%nEActive, c_int32_t), 0_c_int32_t, &
+            "CI_UNRELAXED"//c_null_char, c_loc(state%eActiveRDM1(1)))
+      end if
+      if (rc /= 0_c_int32_t) then
+        call openlowdin_aim_h5_doc_destroy(doc)
+        if (present(statusOut)) statusOut = int(rc)
+        return
+      end if
+
       if (state%nEActive <= 0 .or. .not. allocated(state%eActiveRDM2)) then
         rc = -1_c_int32_t
       else
@@ -201,12 +360,37 @@ contains
       end if
     end if
 
+    rc = AimH5Exporter_addRDMArchive(doc, state)
+    if (rc /= 0_c_int32_t) then
+      call openlowdin_aim_h5_doc_destroy(doc)
+      if (present(statusOut)) statusOut = int(rc)
+      return
+    end if
+
     rc = 0_c_int32_t
     do s = 1, state%nQSpecies
       if (state%qSpecies(s)%nPrims <= 0) cycle
       pSXYZ = c_loc(state%qSpecies(s)%primCenterXYZ(1, 1))
       pSLXYZ = c_loc(state%qSpecies(s)%primLXYZ(1, 1))
       pSExp = c_loc(state%qSpecies(s)%primExp(1))
+      pSShellCtr = c_null_ptr
+      pSShellL = c_null_ptr
+      pSShellCart = c_null_ptr
+      pSShellGroup = c_null_ptr
+      pSShellNorm = c_null_ptr
+      pSShellOffsets = c_null_ptr
+      pSShellExp = c_null_ptr
+      pSShellCoeff = c_null_ptr
+      if (state%qSpecies(s)%basisShells%nRecords > 0 .and. state%qSpecies(s)%basisShells%nPrimitives > 0) then
+        pSShellCtr = c_loc(state%qSpecies(s)%basisShells%center(1))
+        pSShellL = c_loc(state%qSpecies(s)%basisShells%angularMomentum(1))
+        pSShellCart = c_loc(state%qSpecies(s)%basisShells%isCartesian(1))
+        pSShellGroup = c_loc(state%qSpecies(s)%basisShells%groupIndex(1))
+        pSShellNorm = c_loc(state%qSpecies(s)%basisShells%coefficientsAreNormalized(1))
+        pSShellOffsets = c_loc(state%qSpecies(s)%basisShells%primitiveOffsets(1))
+        pSShellExp = c_loc(state%qSpecies(s)%basisShells%exponents(1))
+        pSShellCoeff = c_loc(state%qSpecies(s)%basisShells%contractionCoefficients(1))
+      end if
       pSOcc = c_null_ptr
       pSC = c_null_ptr
       if (state%qSpecies(s)%nOrb > 0) then
@@ -235,6 +419,9 @@ contains
           int(state%qSpecies(s)%nOrb, c_int32_t), &
           pSOcc, &
           pSC, &
+          int(state%qSpecies(s)%basisShells%nRecords, c_int32_t), &
+          int(state%qSpecies(s)%basisShells%nPrimitives, c_int32_t), &
+          pSShellCtr, pSShellL, pSShellCart, pSShellGroup, pSShellNorm, pSShellOffsets, pSShellExp, pSShellCoeff, &
           hasEA, &
           int(state%qSpecies(s)%eaNEOrb, c_int32_t), &
           int(state%qSpecies(s)%eaNSpOrb, c_int32_t), &
@@ -248,6 +435,112 @@ contains
     call openlowdin_aim_h5_doc_destroy(doc)
     if (present(statusOut)) statusOut = int(rc)
   end subroutine AimH5Exporter_writeFile
+
+  integer(c_int32_t) function AimH5Exporter_addRDMArchive(doc, state) result(rc)
+    implicit none
+    type(c_ptr), intent(in) :: doc
+    type(AimExportState), intent(in), target :: state
+    integer :: i, j, selectedIndex, rankOrdinal, rankOrdinals(2)
+    type(c_ptr) :: pValues
+
+    rc = 0_c_int32_t
+    if (state%rdmStateCount <= 0) return
+    selectedIndex = 0
+    do i = 1, state%rdmStateCount
+      associate (root => state%rdmStates(i))
+        rc = openlowdin_aim_h5_doc_add_rdm_state( &
+            doc, int(root%stateID, c_int64_t), int(root%nativeRoot, c_int64_t), &
+            int(root%rootIndexBase, c_int32_t), int(root%rootResolved, c_int32_t), &
+            int(root%hasEnsembleID, c_int32_t), int(root%ensembleID, c_int64_t), &
+            int(root%hasEnsembleMember, c_int32_t), int(root%ensembleMember, c_int32_t), &
+            int(root%hasMultiplicity, c_int32_t), int(root%multiplicity, c_int32_t), &
+            int(root%hasSpinProjection, c_int32_t), real(root%spinProjection, c_double), &
+            int(root%hasEnergy, c_int32_t), real(root%energy, c_double), &
+            int(root%hasEnsembleWeight, c_int32_t), real(root%ensembleWeight, c_double), &
+            int(root%solved, c_int32_t), int(root%converged, c_int32_t), int(root%selected, c_int32_t), &
+            trim(root%producer)//c_null_char, trim(root%method)//c_null_char, &
+            trim(root%symmetry)//c_null_char, trim(root%spinSector)//c_null_char, &
+            trim(root%label)//c_null_char, trim(root%ensembleLabel)//c_null_char, trim(root%dataStatus)//c_null_char)
+        if (rc /= 0_c_int32_t) return
+        if (root%selected /= 0) selectedIndex = i
+      end associate
+    end do
+    if (selectedIndex > 0) then
+      rc = openlowdin_aim_h5_doc_add_rdm_link( &
+          doc, int(state%rdmStates(selectedIndex)%stateID, c_int64_t), -1_c_int64_t, 1_c_int64_t, &
+          1_c_int32_t, "PRIMARY_ORBITALS"//c_null_char, "PRIMARY_ORBITALS"//c_null_char)
+      if (rc /= 0_c_int32_t) return
+    end if
+    do i = 1, state%rdmBasisRootCount
+      rc = openlowdin_aim_h5_doc_add_rdm_basis_root( &
+          doc, trim(state%rdmBasisRoots(i)%basisID)//c_null_char, &
+          int(state%rdmBasisRoots(i)%nFunctions, c_int64_t))
+      if (rc /= 0_c_int32_t) return
+    end do
+    do i = 1, state%rdmRecordCount
+      associate (record => state%rdmRecords(i))
+        if (.not. allocated(record%realValues) .or. size(record%realValues) <= 0) then
+          rc = -1_c_int32_t
+          return
+        end if
+        pValues = c_loc(record%realValues(1))
+        rc = openlowdin_aim_h5_doc_add_rdm_tensor( &
+            doc, int(record%recordID, c_int64_t), int(record%braStateID, c_int64_t), &
+            int(record%rank, c_int64_t), trim(record%densityKind)//c_null_char, &
+            trim(record%normalization)//c_null_char, trim(record%basisScope)//c_null_char, &
+            trim(record%representation)//c_null_char, trim(record%indexConvention)//c_null_char, &
+            trim(record%sourceIndexConvention)//c_null_char, trim(record%metricConvention)//c_null_char, &
+            trim(record%label)//c_null_char, &
+            trim(record%speciesAxis(1))//c_null_char, trim(record%basisAxis(1))//c_null_char, &
+            trim(record%spinAxis(1))//c_null_char, int(record%dimensions(1), c_int64_t), &
+            trim(record%speciesAxis(2))//c_null_char, trim(record%basisAxis(2))//c_null_char, &
+            trim(record%spinAxis(2))//c_null_char, int(record%dimensions(2), c_int64_t), &
+            trim(record%speciesAxis(3))//c_null_char, trim(record%basisAxis(3))//c_null_char, &
+            trim(record%spinAxis(3))//c_null_char, int(record%dimensions(3), c_int64_t), &
+            trim(record%speciesAxis(4))//c_null_char, trim(record%basisAxis(4))//c_null_char, &
+            trim(record%spinAxis(4))//c_null_char, int(record%dimensions(4), c_int64_t), &
+            int(merge(1, 0, len_trim(record%sourceIndexConvention) > 0), c_int32_t), &
+            int(record%sourceAxisPermutation(1), c_int64_t), int(record%sourceAxisPermutation(2), c_int64_t), &
+            int(record%sourceAxisPermutation(3), c_int64_t), int(record%sourceAxisPermutation(4), c_int64_t), &
+            int(record%valueCount, c_int64_t), pValues, int(record%hasTrace, c_int32_t), &
+            real(record%traceReal, c_double), real(record%traceImag, c_double), &
+            int(record%hasExpectedTrace, c_int32_t), real(record%expectedTraceReal, c_double), &
+            real(record%expectedTraceImag, c_double), real(record%traceTolerance, c_double), &
+            int(record%traceVerified, c_int32_t))
+        if (rc /= 0_c_int32_t) return
+      end associate
+    end do
+    do i = 1, state%rdmStateCount
+      rankOrdinals = 0
+      do j = 1, state%rdmRecordCount
+        associate (record => state%rdmRecords(j))
+          if (record%braStateID /= state%rdmStates(i)%stateID .and. &
+              record%ketStateID /= state%rdmStates(i)%stateID) cycle
+          if (record%rank < 1 .or. record%rank > size(rankOrdinals)) then
+            rc = -1_c_int32_t
+            return
+          end if
+          rankOrdinal = record%rank
+          rankOrdinals(rankOrdinal) = rankOrdinals(rankOrdinal) + 1
+          rc = openlowdin_aim_h5_doc_add_rdm_link( &
+              doc, int(state%rdmStates(i)%stateID, c_int64_t), int(record%recordID, c_int64_t), &
+              int(record%rank, c_int64_t), int(rankOrdinals(rankOrdinal), c_int32_t), &
+              trim(record%densityKind)//c_null_char, "RDM_BLOCK"//c_null_char)
+          if (rc /= 0_c_int32_t) return
+        end associate
+      end do
+    end do
+    do i = 1, state%rdmCoverageCount
+      associate (coverage => state%rdmCoverage(i))
+        rc = openlowdin_aim_h5_doc_add_rdm_coverage( &
+            doc, int(coverage%stateID, c_int64_t), int(coverage%rank, c_int64_t), &
+            trim(coverage%speciesLeg(1))//c_null_char, trim(coverage%speciesLeg(2))//c_null_char, &
+            trim(coverage%densityKind)//c_null_char, trim(coverage%status)//c_null_char, &
+            trim(coverage%reason)//c_null_char)
+        if (rc /= 0_c_int32_t) return
+      end associate
+    end do
+  end function AimH5Exporter_addRDMArchive
 
   subroutine AimH5Exporter_exportDefault(outPath)
     implicit none

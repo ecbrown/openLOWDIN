@@ -76,6 +76,8 @@ contains
 
       do i = 1, this%length
 
+        !! LOWDIN.BAS has one contraction vector per record and no source ID.
+        this%contraction(i)%id = i
         read (unit, *) this%contraction(i)%angularMoment, this%contraction(i)%length
 
         allocate (this%contraction(i)%orbitalExponents(this%contraction(i)%length))

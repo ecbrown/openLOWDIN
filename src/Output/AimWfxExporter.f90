@@ -15,7 +15,7 @@
 !>
 !! @brief Standalone AIM-WFX-3.0 + <Non-BO Quantum Species> exporter.
 !!
-!! Exports unrolled electronic Cartesian GTO primitives, MOs/NOs, and
+!! Exports unrolled electronic Cartesian GTO primitives, native shell archives, MOs/NOs, and
 !! <Non-BO Quantum Species> blocks for every non-electronic APMO quantum
 !! species (mass in m_e, charge, spin, statistics FERMION/BOSON, Cartesian GTO
 !! centers, Keith types 1..84, exponents, natural orbitals, and correlated
@@ -89,9 +89,13 @@ contains
       write (unitNo, "(A)") "<Number of Beta Electrons>"
       write (unitNo, "(1X,I0)") state%nBeta
       write (unitNo, "(A)") "</Number of Beta Electrons>"
-      write (unitNo, "(A)") "<Electronic Spin Multiplicity>"
-      write (unitNo, "(1X,I0)") state%multiplicity
-      write (unitNo, "(A)") "</Electronic Spin Multiplicity>"
+      !! WFX's standard multiplicity field is a positive total-spin value. A
+      !! zero internal value means unresolved, so omit the optional field.
+      if (state%multiplicity > 0) then
+        write (unitNo, "(A)") "<Electronic Spin Multiplicity>"
+        write (unitNo, "(1X,I0)") state%multiplicity
+        write (unitNo, "(A)") "</Electronic Spin Multiplicity>"
+      end if
 
       write (unitNo, "(A)") "<Molecular Orbital Spin Types>"
       do im = 1, state%nEMO
@@ -167,6 +171,12 @@ contains
         write (unitNo, "(3(1X,I0))") state%ePrimLXYZ(1, i), state%ePrimLXYZ(2, i), state%ePrimLXYZ(3, i)
       end do
       write (unitNo, "(A)") "</Primitive Exponents Lx Ly Lz>"
+      if (state%hasSeparateElectronBasisShells) then
+        call wfx_write_basis_shell_archive(unitNo, "AIM Alpha Basis Shell", state%eBasisShells)
+        call wfx_write_basis_shell_archive(unitNo, "AIM Beta Basis Shell", state%eBetaBasisShells)
+      else
+        call wfx_write_basis_shell_archive(unitNo, "AIM Basis Shell", state%eBasisShells)
+      end if
 
       if (state%pairDensityUnavailable) then
         write (unitNo, "(A)") "<AIM Pair Density Unavailable>"
@@ -179,8 +189,33 @@ contains
         write (unitNo, "(A)") "</AIM No Exchange>"
       end if
 
-      if (state%hasActiveERDM .and. state%nEActive > 0 .and. &
+      if (state%hasActiveERDM .and. state%nEActive > 0 .and. state%nEActive == state%nEMO .and. &
           allocated(state%eActiveRDM1) .and. allocated(state%eActiveRDM2)) then
+        write (unitNo, "(A)") "<Extended MO Count>"
+        write (unitNo, "(1X,I0)") state%nEActive
+        write (unitNo, "(A)") "</Extended MO Count>"
+        write (unitNo, "(A)") "<Extended MO Primitive Coefficients>"
+        do im = 1, state%nEActive
+          write (unitNo, "(A)") "<MO Number>"
+          write (unitNo, "(1X,I0)") im
+          write (unitNo, "(A)") "</MO Number>"
+          do ip = 1, state%nEPrims
+            write (unitNo, "(1X,ES23.15E3)", advance="no") state%eMOPrimC(ip, im)
+            if (mod(ip, 5) == 0 .or. ip == state%nEPrims) write (unitNo, *)
+          end do
+        end do
+        write (unitNo, "(A)") "</Extended MO Primitive Coefficients>"
+
+        write (unitNo, "(A)") "<State Specific 1-RDMs>"
+        write (unitNo, "(A)") "<RDM Block>"
+        write (unitNo, "(A)") " 1 CI_UNRELAXED"
+        do i = 1, size(state%eActiveRDM1)
+          write (unitNo, "(1X,ES23.15E3)", advance="no") state%eActiveRDM1(i)
+          if (mod(i, 5) == 0 .or. i == size(state%eActiveRDM1)) write (unitNo, *)
+        end do
+        write (unitNo, "(A)") "</RDM Block>"
+        write (unitNo, "(A)") "</State Specific 1-RDMs>"
+
         write (unitNo, "(A)") "<Active 2-RDMs>"
         write (unitNo, "(1X,I0)") state%nEActive
         do im = 1, state%nEActive
@@ -249,6 +284,7 @@ contains
             write (unitNo, "(3(1X,I0))") qs%primLXYZ(1, ip), qs%primLXYZ(2, ip), qs%primLXYZ(3, ip)
           end do
           write (unitNo, "(A)") "</Species Primitive Exponents Lx Ly Lz>"
+          call wfx_write_basis_shell_archive(unitNo, "AIM Species Basis Shell", qs%basisShells)
 
           write (unitNo, "(A)") "<Species Natural Orbitals Count>"
           write (unitNo, "(1X,I0)") qs%nOrb
@@ -282,6 +318,8 @@ contains
       write (unitNo, "(A)") "</Non-BO Quantum Species>"
     end if
 
+    call wfx_write_rdm_archive(unitNo, state)
+
     write (unitNo, "(A)") "<End of WFX File>"
     close (unitNo)
     call execute_command_line("mv -f '"//trim(tmpPath)//"' '"//trim(path)//"'")
@@ -313,6 +351,243 @@ contains
     end do
     write (unitNo, "(A)") "</"//trim(tag)//">"
   end subroutine wfx_write_real_block
+
+  subroutine wfx_write_basis_shell_archive(unitNo, prefix, archive)
+    implicit none
+    integer, intent(in) :: unitNo
+    character(*), intent(in) :: prefix
+    type(AimBasisShellArchive), intent(in) :: archive
+    integer :: i, p0, p1
+
+    if (archive%nRecords <= 0 .or. archive%nPrimitives <= 0) return
+    write (unitNo, "(A)") "<"//trim(prefix)//" Record Count>"
+    write (unitNo, "(1X,I0)") archive%nRecords
+    write (unitNo, "(A)") "</"//trim(prefix)//" Record Count>"
+    write (unitNo, "(A)") "<"//trim(prefix)//" Records>"
+    do i = 1, archive%nRecords
+      p0 = archive%primitiveOffsets(i)
+      p1 = archive%primitiveOffsets(i + 1)
+      write (unitNo, "(6(1X,I0))") archive%center(i), archive%angularMomentum(i), archive%isCartesian(i), &
+          archive%groupIndex(i), archive%coefficientsAreNormalized(i), p1 - p0
+    end do
+    write (unitNo, "(A)") "</"//trim(prefix)//" Records>"
+    call wfx_write_int_block(unitNo, trim(prefix)//" Primitive Offsets", archive%nRecords + 1, archive%primitiveOffsets)
+    call wfx_write_real_block(unitNo, trim(prefix)//" Primitive Exponents", archive%nPrimitives, archive%exponents)
+    call wfx_write_real_block(unitNo, trim(prefix)//" Contraction Coefficients", archive%nPrimitives, &
+                              archive%contractionCoefficients)
+  end subroutine wfx_write_basis_shell_archive
+
+  subroutine wfx_write_rdm_archive(unitNo, state)
+    implicit none
+    integer, intent(in) :: unitNo
+    type(AimExportState), intent(in) :: state
+    integer :: i, j, axis, maxRank, rankOrdinal
+    integer, allocatable :: rankOrdinals(:)
+    real(8) :: traces(2)
+
+    if (state%rdmStateCount <= 0) return
+    maxRank = 1
+    if (state%rdmRecordCount > 0) maxRank = max(maxRank, maxval(state%rdmRecords%rank))
+    allocate (rankOrdinals(maxRank))
+    write (unitNo, "(A)") "<AIM RDM State Catalog>"
+    do i = 1, state%rdmStateCount
+      rankOrdinals = 0
+      associate (root => state%rdmStates(i))
+        write (unitNo, "(A)") "<AIM State Identity Record>"
+        call wfx_write_i64_tag(unitNo, "AIM State ID", root%stateID)
+        call wfx_write_text_tag(unitNo, "AIM Producer", root%producer)
+        call wfx_write_text_tag(unitNo, "AIM Method", root%method)
+        call wfx_write_int_tag(unitNo, "AIM Has Native Root", 1)
+        call wfx_write_i64_tag(unitNo, "AIM Native Root", root%nativeRoot)
+        call wfx_write_int_tag(unitNo, "AIM Native Root Index Base", root%rootIndexBase)
+        call wfx_write_int_tag(unitNo, "AIM Native Root Resolved", root%rootResolved)
+        call wfx_write_text_tag(unitNo, "AIM State Symmetry", root%symmetry)
+        call wfx_write_text_tag(unitNo, "AIM State Spin Sector", root%spinSector)
+        call wfx_write_int_tag(unitNo, "AIM Has State Multiplicity", root%hasMultiplicity)
+        if (root%hasMultiplicity /= 0) call wfx_write_int_tag(unitNo, "AIM State Multiplicity", root%multiplicity)
+        call wfx_write_int_tag(unitNo, "AIM Has State Spin Projection", root%hasSpinProjection)
+        if (root%hasSpinProjection /= 0) &
+          call wfx_write_real_tag(unitNo, "AIM State Spin Projection", root%spinProjection)
+        call wfx_write_text_tag(unitNo, "AIM State Label", root%label)
+        call wfx_write_int_tag(unitNo, "AIM Has State Energy", root%hasEnergy)
+        if (root%hasEnergy /= 0) call wfx_write_real_tag(unitNo, "AIM State Energy Hartree", root%energy)
+        call wfx_write_int_tag(unitNo, "AIM Has Ensemble ID", root%hasEnsembleID)
+        if (root%hasEnsembleID /= 0) call wfx_write_i64_tag(unitNo, "AIM Ensemble ID", root%ensembleID)
+        call wfx_write_text_tag(unitNo, "AIM Ensemble Label", root%ensembleLabel)
+        call wfx_write_int_tag(unitNo, "AIM Has Ensemble Member", root%hasEnsembleMember)
+        if (root%hasEnsembleMember /= 0) call wfx_write_int_tag(unitNo, "AIM Ensemble Member", root%ensembleMember)
+        call wfx_write_int_tag(unitNo, "AIM Has Ensemble Weight", root%hasEnsembleWeight)
+        if (root%hasEnsembleWeight /= 0) call wfx_write_real_tag(unitNo, "AIM Ensemble Weight", root%ensembleWeight)
+        call wfx_write_int_tag(unitNo, "AIM State Solved", root%solved)
+        call wfx_write_int_tag(unitNo, "AIM State Converged", root%converged)
+        call wfx_write_int_tag(unitNo, "AIM State Selected", root%selected)
+        call wfx_write_text_tag(unitNo, "AIM State Data Status", root%dataStatus)
+        if (root%selected /= 0) then
+          call wfx_write_rdm_block_link(unitNo, -1_8, 1_8, 1, "PRIMARY_ORBITALS", "PRIMARY_ORBITALS")
+        end if
+        do j = 1, state%rdmRecordCount
+          if (state%rdmRecords(j)%braStateID /= root%stateID .and. &
+              state%rdmRecords(j)%ketStateID /= root%stateID) cycle
+          rankOrdinal = state%rdmRecords(j)%rank
+          if (rankOrdinal < 1 .or. rankOrdinal > maxRank) then
+            call Exception_stopError("Invalid rank on GASSCF RDM state link", "wfx_write_rdm_archive")
+          end if
+          rankOrdinals(rankOrdinal) = rankOrdinals(rankOrdinal) + 1
+          call wfx_write_rdm_block_link(unitNo, state%rdmRecords(j)%recordID, &
+               int(state%rdmRecords(j)%rank, 8), rankOrdinals(rankOrdinal), &
+               state%rdmRecords(j)%densityKind, "RDM_BLOCK")
+        end do
+        write (unitNo, "(A)") "</AIM State Identity Record>"
+      end associate
+    end do
+    write (unitNo, "(A)") "</AIM RDM State Catalog>"
+
+    if (state%rdmBasisRootCount > 0) then
+      write (unitNo, "(A)") "<AIM RDM Basis Maps>"
+      do i = 1, state%rdmBasisRootCount
+        write (unitNo, "(A)") "<AIM RDM Basis Root>"
+        call wfx_write_text_tag(unitNo, "AIM RDM Basis ID", state%rdmBasisRoots(i)%basisID)
+        call wfx_write_i64_tag(unitNo, "AIM RDM Basis Function Count", state%rdmBasisRoots(i)%nFunctions)
+        write (unitNo, "(A)") "</AIM RDM Basis Root>"
+      end do
+      write (unitNo, "(A)") "</AIM RDM Basis Maps>"
+    end if
+
+    if (state%rdmRecordCount > 0) then
+      write (unitNo, "(A)") "<AIM RDM Tensor Blocks>"
+      do i = 1, state%rdmRecordCount
+        associate (record => state%rdmRecords(i))
+          write (unitNo, "(A)") "<AIM RDM Tensor Block>"
+          call wfx_write_i64_tag(unitNo, "AIM RDM Record ID", record%recordID)
+          call wfx_write_i64_tag(unitNo, "AIM Bra State ID", record%braStateID)
+          call wfx_write_i64_tag(unitNo, "AIM Ket State ID", record%ketStateID)
+          call wfx_write_int_tag(unitNo, "AIM RDM Rank", record%rank)
+          do axis = 1, record%nAxes
+            call wfx_write_text_tag(unitNo, "AIM RDM Species Axis", record%speciesAxis(axis))
+            call wfx_write_text_tag(unitNo, "AIM RDM Basis Axis", record%basisAxis(axis))
+            call wfx_write_text_tag(unitNo, "AIM RDM Spin Component Axis", record%spinAxis(axis))
+            call wfx_write_i64_tag(unitNo, "AIM RDM Axis Dimension", record%dimensions(axis))
+          end do
+          call wfx_write_text_tag(unitNo, "AIM RDM Density Kind", record%densityKind)
+          call wfx_write_text_tag(unitNo, "AIM RDM Normalization", record%normalization)
+          call wfx_write_text_tag(unitNo, "AIM RDM Basis Scope", record%basisScope)
+          call wfx_write_text_tag(unitNo, "AIM RDM Representation", record%representation)
+          call wfx_write_text_tag(unitNo, "AIM RDM Index Convention", record%indexConvention)
+          if (len_trim(record%sourceIndexConvention) > 0) then
+            call wfx_write_text_tag(unitNo, "AIM RDM Source Index Convention", record%sourceIndexConvention)
+            write (unitNo, "(A)") "<AIM RDM Source Axis Permutation>"
+            write (unitNo, "(4(1X,I0))") record%sourceAxisPermutation(1:record%nAxes)
+            write (unitNo, "(A)") "</AIM RDM Source Axis Permutation>"
+          end if
+          call wfx_write_text_tag(unitNo, "AIM RDM Metric Convention", record%metricConvention)
+          call wfx_write_text_tag(unitNo, "AIM RDM Label", record%label)
+          call wfx_write_int_tag(unitNo, "AIM RDM Has Trace", record%hasTrace)
+          if (record%hasTrace /= 0) then
+            traces = [record%traceReal, record%traceImag]
+            call wfx_write_real_values_tag(unitNo, "AIM RDM Trace", 2, traces)
+          end if
+          call wfx_write_int_tag(unitNo, "AIM RDM Has Expected Trace", record%hasExpectedTrace)
+          if (record%hasExpectedTrace /= 0) then
+            traces = [record%expectedTraceReal, record%expectedTraceImag]
+            call wfx_write_real_values_tag(unitNo, "AIM RDM Expected Trace", 2, traces)
+          end if
+          call wfx_write_real_tag(unitNo, "AIM RDM Trace Tolerance", record%traceTolerance)
+          call wfx_write_int_tag(unitNo, "AIM RDM Trace Verified", record%traceVerified)
+          call wfx_write_real_values_tag(unitNo, "AIM RDM Real Values", size(record%realValues), record%realValues)
+          write (unitNo, "(A)") "</AIM RDM Tensor Block>"
+        end associate
+      end do
+      write (unitNo, "(A)") "</AIM RDM Tensor Blocks>"
+    end if
+
+    if (state%rdmCoverageCount > 0) then
+      write (unitNo, "(A)") "<AIM RDM Coverage>"
+      do i = 1, state%rdmCoverageCount
+        associate (coverage => state%rdmCoverage(i))
+          write (unitNo, "(A)") "<AIM RDM Coverage Record>"
+          call wfx_write_i64_tag(unitNo, "AIM State ID", coverage%stateID)
+          call wfx_write_int_tag(unitNo, "AIM RDM Rank", coverage%rank)
+          do axis = 1, coverage%speciesCount
+            call wfx_write_text_tag(unitNo, "AIM RDM Species Leg", coverage%speciesLeg(axis))
+          end do
+          call wfx_write_text_tag(unitNo, "AIM Density Kind", coverage%densityKind)
+          call wfx_write_text_tag(unitNo, "AIM RDM Coverage Status", coverage%status)
+          call wfx_write_text_tag(unitNo, "AIM RDM Coverage Reason", coverage%reason)
+          write (unitNo, "(A)") "</AIM RDM Coverage Record>"
+        end associate
+      end do
+      write (unitNo, "(A)") "</AIM RDM Coverage>"
+    end if
+    deallocate (rankOrdinals)
+  end subroutine wfx_write_rdm_archive
+
+  subroutine wfx_write_rdm_block_link(unitNo, recordID, rank, ordinal, densityKind, storage)
+    implicit none
+    integer, intent(in) :: unitNo, ordinal
+    integer(8), intent(in) :: recordID, rank
+    character(*), intent(in) :: densityKind, storage
+
+    if (ordinal < 1) call Exception_stopError("Invalid WFX RDM block ordinal", "wfx_write_rdm_block_link")
+    write (unitNo, "(A)") "<AIM RDM Block Link>"
+    call wfx_write_i64_tag(unitNo, "AIM RDM Record ID", recordID)
+    call wfx_write_i64_tag(unitNo, "AIM RDM Rank", rank)
+    call wfx_write_text_tag(unitNo, "AIM Density Kind", densityKind)
+    call wfx_write_int_tag(unitNo, "AIM WFX State Ordinal", ordinal)
+    call wfx_write_text_tag(unitNo, "AIM RDM Storage", storage)
+    write (unitNo, "(A)") "</AIM RDM Block Link>"
+  end subroutine wfx_write_rdm_block_link
+
+  subroutine wfx_write_text_tag(unitNo, tag, value)
+    implicit none
+    integer, intent(in) :: unitNo
+    character(*), intent(in) :: tag, value
+    write (unitNo, "(A)") "<"//trim(tag)//">"
+    write (unitNo, "(1X,A)") trim(value)
+    write (unitNo, "(A)") "</"//trim(tag)//">"
+  end subroutine wfx_write_text_tag
+
+  subroutine wfx_write_int_tag(unitNo, tag, value)
+    implicit none
+    integer, intent(in) :: unitNo, value
+    character(*), intent(in) :: tag
+    write (unitNo, "(A)") "<"//trim(tag)//">"
+    write (unitNo, "(1X,I0)") value
+    write (unitNo, "(A)") "</"//trim(tag)//">"
+  end subroutine wfx_write_int_tag
+
+  subroutine wfx_write_i64_tag(unitNo, tag, value)
+    implicit none
+    integer, intent(in) :: unitNo
+    integer(8), intent(in) :: value
+    character(*), intent(in) :: tag
+    write (unitNo, "(A)") "<"//trim(tag)//">"
+    write (unitNo, "(1X,I0)") value
+    write (unitNo, "(A)") "</"//trim(tag)//">"
+  end subroutine wfx_write_i64_tag
+
+  subroutine wfx_write_real_tag(unitNo, tag, value)
+    implicit none
+    integer, intent(in) :: unitNo
+    real(8), intent(in) :: value
+    character(*), intent(in) :: tag
+    write (unitNo, "(A)") "<"//trim(tag)//">"
+    write (unitNo, "(1X,ES23.15E3)") value
+    write (unitNo, "(A)") "</"//trim(tag)//">"
+  end subroutine wfx_write_real_tag
+
+  subroutine wfx_write_real_values_tag(unitNo, tag, n, values)
+    implicit none
+    integer, intent(in) :: unitNo, n
+    integer :: i
+    real(8), intent(in) :: values(n)
+    character(*), intent(in) :: tag
+    write (unitNo, "(A)") "<"//trim(tag)//">"
+    do i = 1, n
+      write (unitNo, "(1X,ES23.15E3)", advance="no") values(i)
+      if (mod(i, 5) == 0 .or. i == n) write (unitNo, *)
+    end do
+    write (unitNo, "(A)") "</"//trim(tag)//">"
+  end subroutine wfx_write_real_values_tag
 
   subroutine AimWfxExporter_exportDefault(outPath)
     implicit none

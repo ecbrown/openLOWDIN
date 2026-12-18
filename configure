@@ -29,6 +29,8 @@ usage(){
     echo "      Compiler Options: [1] regular, [2] production level, [3] backtrace and debug, [4] full debug, [5] profiling, [6] static " 
     echo "   -l"
     echo "      Lapack libraries to be used"
+    echo "   --lapack-type=<n>"
+    echo "      Select built-in BLAS/LAPACK provider: 1=system, 2=MKL, 3=OpenBLAS, 4=FlexiBLAS"
     echo "   -d"
     echo "      Use defaults (Avoid asking for options)"
     echo "   -h"
@@ -54,6 +56,9 @@ AIM_WFX="${AIM_WFX:-ON}"
 AIM_H5="${AIM_H5:-ON}"
 OPENLOWDIN_ENABLE_AIM_DIRECT="${OPENLOWDIN_ENABLE_AIM_DIRECT:-OFF}"
 AIM_AMALGAMATION_DIR="${AIM_AMALGAMATION_DIR:-}"
+AIM_DIRECT_LINALG_CFLAGS=""
+AIM_DIRECT_CBLAS_CFLAGS=""
+INPUT_LAPACK_TYPE=""
 INLINEOPT='F'
 SED=sed
 if [[ $(uname -s) == Darwin ]]; then
@@ -104,6 +109,10 @@ for arg in "$@"; do
             ;;
         --aim-amalgamation-dir=*)
             AIM_AMALGAMATION_DIR="${arg#*=}"
+            INLINEOPT='T'
+            ;;
+        --lapack-type=*)
+            INPUT_LAPACK_TYPE="${arg#*=}"
             INLINEOPT='T'
             ;;
         *)
@@ -387,14 +396,68 @@ fi
 if [ "$INPUT_LAPACK_TYPE" = "0" ] ; then
     LAPACK_TYPE="0" # user defined
 elif [ "$INPUT_LAPACK_TYPE" = "1" ] ; then
+    LAPACK_TYPE="1"
     LAPACK_LIBS="-lblas -llapack"
 elif [ "$INPUT_LAPACK_TYPE" = "2" ] ; then
-    LAPACK_LIBS="-lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core"
+    LAPACK_TYPE="2"
+    _mkl_root="${MKLROOT:-}"
+    if [ -z "$_mkl_root" ] || [ ! -f "$_mkl_root/include/mkl.h" ]; then
+        if [ -f "/opt/intel/oneapi/mkl/latest/include/mkl.h" ]; then
+            _mkl_root="/opt/intel/oneapi/mkl/latest"
+        else
+            _mkl_root=""
+        fi
+    fi
+    _mkl_lib_dir=""
+    for _candidate in "$_mkl_root/lib/intel64" "$_mkl_root/lib"; do
+        if [ -f "$_candidate/libmkl_intel_lp64.so" ] && [ -f "$_candidate/libmkl_core.so" ]; then
+            _mkl_lib_dir="$_candidate"
+            break
+        fi
+    done
+    if [ -n "$_mkl_lib_dir" ]; then
+        _mkl_rpath="-Wl,-rpath,$_mkl_lib_dir"
+        case "$FC" in
+            *gfortran*)
+                if [ -f "$_mkl_lib_dir/libmkl_gnu_thread.so" ]; then
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_gnu_thread -lmkl_core"
+                elif [ -f "$_mkl_lib_dir/libmkl_sequential.so" ]; then
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_sequential -lmkl_core"
+                else
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core"
+                fi
+                ;;
+            *ifort*|*ifx*)
+                _mkl_iomp_lib_dir="${MKL_IOMP_LIB_DIR:-$_mkl_root/../../compiler/latest/lib}"
+                if [ -f "$_mkl_iomp_lib_dir/libiomp5.so" ]; then
+                    LAPACK_LIBS="-L$_mkl_lib_dir -L$_mkl_iomp_lib_dir $_mkl_rpath -Wl,-rpath,$_mkl_iomp_lib_dir -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core -liomp5"
+                elif [ -f "$_mkl_lib_dir/libmkl_sequential.so" ]; then
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_sequential -lmkl_core"
+                else
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core"
+                fi
+                ;;
+            *)
+                if [ -f "$_mkl_lib_dir/libmkl_sequential.so" ]; then
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_sequential -lmkl_core"
+                else
+                    LAPACK_LIBS="-L$_mkl_lib_dir $_mkl_rpath -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core"
+                fi
+                ;;
+        esac
+    else
+        # Keep compatibility with MKL installations already on the linker's
+        # default search path; the library check below diagnoses missing libs.
+        LAPACK_LIBS="-lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core"
+    fi
 elif [ "$INPUT_LAPACK_TYPE" = "3" ] ; then
+    LAPACK_TYPE="3"
     LAPACK_LIBS="-lopenblas"
 elif [ "$INPUT_LAPACK_TYPE" = "4" ] ; then
+    LAPACK_TYPE="4"
     LAPACK_LIBS="-lflexiblas"
 else 
+    LAPACK_TYPE="$INPUT_LAPACK_TYPE"
     LAPACK_LIBS=""
 fi
 
@@ -440,15 +503,112 @@ if [ "$OPENLOWDIN_ENABLE_AIM_DIRECT" = "ON" ] || [ "$OPENLOWDIN_ENABLE_AIM_DIREC
         echo "ERROR: OPENLOWDIN_ENABLE_AIM_DIRECT=ON requires aim.h and aim.c in AIM_AMALGAMATION_DIR (got '$AIM_AMALGAMATION_DIR')"
         exit 1
     fi
+    if [ -n "$LAPACK_LIBS" ]; then
+        # The hosted AIM source uses the same selected provider as openLOWDIN.
+        # Its runtime ABI probe checks both BLAS and LAPACK integer widths and
+        # disables the external path if either interface is inconsistent.
+        AIM_DIRECT_LINALG_CFLAGS="-DAIM_HAVE_SYSTEM_BLAS_LAPACK=1"
+        case "$LAPACK_TYPE" in
+            1|2|3)
+                # The built-in provider choices below all name their LP64
+                # interfaces explicitly (including MKL's intel_lp64 library).
+                AIM_DIRECT_LINALG_CFLAGS="$AIM_DIRECT_LINALG_CFLAGS -DAIM_BLAS_LP64=1"
+                ;;
+        esac
+        case "$LAPACK_LIBS" in
+            *-lmkl_intel_lp64*)
+                case " $AIM_DIRECT_LINALG_CFLAGS " in
+                    *" -DAIM_BLAS_LP64=1 "*) ;;
+                    *) AIM_DIRECT_LINALG_CFLAGS="$AIM_DIRECT_LINALG_CFLAGS -DAIM_BLAS_LP64=1" ;;
+                esac
+                ;;
+        esac
+    fi
+
+    _aim_has_mkl_lp64="no"
+    case "$LAPACK_LIBS" in
+        *-lmkl_intel_lp64*) _aim_has_mkl_lp64="yes" ;;
+    esac
+    if { [ "$LAPACK_TYPE" = "2" ] || [ "$_aim_has_mkl_lp64" = "yes" ]; } && [ -n "$LAPACK_LIBS" ]; then
+        _aim_mkl_include=""
+        _aim_mkl_lib_dir=""
+        read -r -a _aim_lapack_args <<< "$LAPACK_LIBS"
+        for _aim_lapack_arg in "${_aim_lapack_args[@]}"; do
+            case "$_aim_lapack_arg" in
+                -L*)
+                    _aim_candidate_dir="${_aim_lapack_arg#-L}"
+                    if [ -f "$_aim_candidate_dir/libmkl_intel_lp64.so" ]; then
+                        _aim_mkl_lib_dir="$(cd "$_aim_candidate_dir" && pwd -P)"
+                        break
+                    fi
+                    ;;
+            esac
+        done
+        if [ -z "$_aim_mkl_lib_dir" ]; then
+            read -r -a _aim_fc_cmd <<< "$FC"
+            _aim_mkl_lib_file=$("${_aim_fc_cmd[@]}" -print-file-name=libmkl_intel_lp64.so)
+            if [ "$_aim_mkl_lib_file" != "libmkl_intel_lp64.so" ] && [ -f "$_aim_mkl_lib_file" ]; then
+                _aim_mkl_lib_dir="$(cd "$(dirname "$_aim_mkl_lib_file")" && pwd -P)"
+            fi
+        fi
+        case "$_aim_mkl_lib_dir" in
+            */lib/intel64) _aim_mkl_root="${_aim_mkl_lib_dir%/lib/intel64}" ;;
+            */lib) _aim_mkl_root="${_aim_mkl_lib_dir%/lib}" ;;
+            *) _aim_mkl_root="" ;;
+        esac
+        if [ -n "$_aim_mkl_root" ] && [ -f "$_aim_mkl_root/include/mkl.h" ]; then
+            _aim_mkl_include="$_aim_mkl_root/include"
+        fi
+
+        if [ -n "$_aim_mkl_include" ]; then
+            _aim_mkl_probe_dir="$TOPDIR/build/aim_mkl_cblas_probe.$$"
+            mkdir -p "$_aim_mkl_probe_dir"
+            cat > "$_aim_mkl_probe_dir/probe.c" <<'EOF'
+#include <limits.h>
+#include <mkl.h>
+_Static_assert(sizeof(MKL_INT) * CHAR_BIT == 32, "openLOWDIN selected MKL LP64 but mkl.h is not LP64");
+int main(void)
+{
+    CBLAS_TRANSPOSE trans[1] = {CblasNoTrans};
+    MKL_INT dim[1] = {1}, leading[1] = {1}, group_count = 1, group_size[1] = {1};
+    double alpha[1] = {1.0}, beta[1] = {0.0}, av[1] = {1.0}, bv[1] = {1.0}, cv[1] = {0.0};
+    const double *a[1] = {av}, *b[1] = {bv};
+    double *c[1] = {cv};
+    cblas_dgemm_batch(CblasRowMajor, trans, trans, dim, dim, dim, alpha, a, leading,
+                      b, leading, beta, c, leading, group_count, group_size);
+    return 0;
+}
+EOF
+            read -r -a _aim_cc_cmd <<< "$CC"
+            read -r -a _aim_cflags <<< "$CFLAGS"
+            read -r -a _aim_lapack_args <<< "$LAPACK_LIBS"
+            if "${_aim_cc_cmd[@]}" "${_aim_cflags[@]}" -std=c17 -Werror -I"$_aim_mkl_include" \
+                "$_aim_mkl_probe_dir/probe.c" "${_aim_lapack_args[@]}" -lpthread -lm -ldl \
+                -o "$_aim_mkl_probe_dir/probe" >/dev/null 2>&1; then
+                AIM_DIRECT_LINALG_CFLAGS="$AIM_DIRECT_LINALG_CFLAGS -DAIM_HAVE_MKL=1 -DAIM_HAVE_CBLAS_DGEMM_BATCH=1"
+                AIM_DIRECT_CBLAS_CFLAGS="-I$_aim_mkl_include"
+                echo "Verified selected MKL LP64 provider/header and grouped CBLAS; enabling AIM grouped GEMM."
+            else
+                echo "MKL grouped CBLAS probe failed; AIM will use the checked Fortran BLAS/LAPACK path."
+            fi
+            rm -rf "$_aim_mkl_probe_dir"
+        else
+            echo "MKL header not found; AIM will use the checked Fortran BLAS/LAPACK path without grouped CBLAS."
+        fi
+    fi
+
     CFLAGS="$CFLAGS -DOPENLOWDIN_ENABLE_AIM_DIRECT=1 -I$AIM_AMALGAMATION_DIR"
     FCFLAGS="$FCFLAGS -DOPENLOWDIN_ENABLE_AIM_DIRECT=1"
     AIM_LIBS="$AIM_LIBS -lm"
 else
     OPENLOWDIN_ENABLE_AIM_DIRECT="OFF"
     AIM_AMALGAMATION_DIR=""
+    AIM_DIRECT_LINALG_CFLAGS=""
+    AIM_DIRECT_CBLAS_CFLAGS=""
 fi
 
 echo "AIM export options: AIM_WFX=$AIM_WFX AIM_H5=$AIM_H5 OPENLOWDIN_ENABLE_AIM_DIRECT=$OPENLOWDIN_ENABLE_AIM_DIRECT"
+echo "AIM direct linear algebra flags: $AIM_DIRECT_LINALG_CFLAGS $AIM_DIRECT_CBLAS_CFLAGS"
 
 #------------------------------------------------------------------------------
 # checking libraries
@@ -456,24 +616,65 @@ ALL_LIBS_TYPES="LAPACK_LIBS LIBINT_LIBS LIBXC_LIBS GSL_LIBS AIM_LIBS STDCPP_LIBS
 
 for LIB_TYPE in $ALL_LIBS_TYPES; do
     LIB_FLAGS=${!LIB_TYPE}
+    read -r -a _library_flags <<< "$LIB_FLAGS"
+    _library_search_flags=()
+    read -r -a _fc_command <<< "$FC"
 
-    # Loop through each flag in the set
-    for LIB_FLAG in $LIB_FLAGS; do
-        # Convert '-lxxx' to 'libxxx.so' for searching
-        LIB_FILE_DYNAMIC="lib${LIB_FLAG#-l}.so"
-        LIB_FILE_STATIC="lib${LIB_FLAG#-l}.a"
+    # Respect explicit provider search paths and runtime-linker options while
+    # checking every -l dependency with the same Fortran compiler used to link.
+    for LIB_FLAG in "${_library_flags[@]}"; do
+        case "$LIB_FLAG" in
+            -L*)
+                _library_dir="${LIB_FLAG#-L}"
+                if [ ! -d "$_library_dir" ]; then
+                    echo "$LIB_FLAG library search directory not found"
+                    exit 1
+                fi
+                _library_search_flags+=("$LIB_FLAG")
+                ;;
+            -Wl,*|-pthread|-pthreads)
+                ;;
+            -l*)
+                LIB_FILE_DYNAMIC="lib${LIB_FLAG#-l}.so"
+                LIB_FILE_STATIC="lib${LIB_FLAG#-l}.a"
+                LIB_PATH_DYNAMIC=""
+                LIB_PATH_STATIC=""
+                for _search_flag in "${_library_search_flags[@]}"; do
+                    _search_dir="${_search_flag#-L}"
+                    if [ -z "$LIB_PATH_DYNAMIC" ] && [ -f "$_search_dir/$LIB_FILE_DYNAMIC" ]; then
+                        LIB_PATH_DYNAMIC="$_search_dir/$LIB_FILE_DYNAMIC"
+                    fi
+                    if [ -z "$LIB_PATH_STATIC" ] && [ -f "$_search_dir/$LIB_FILE_STATIC" ]; then
+                        LIB_PATH_STATIC="$_search_dir/$LIB_FILE_STATIC"
+                    fi
+                done
+                if [ -z "$LIB_PATH_DYNAMIC" ]; then
+                    LIB_PATH_DYNAMIC=$("${_fc_command[@]}" "-print-file-name=$LIB_FILE_DYNAMIC")
+                fi
+                if [ -z "$LIB_PATH_STATIC" ]; then
+                    LIB_PATH_STATIC=$("${_fc_command[@]}" "-print-file-name=$LIB_FILE_STATIC")
+                fi
 
-	LIB_PATH_DYNAMIC=$($FC -print-file-name=$LIB_FILE_DYNAMIC)
-	LIB_PATH_STATIC=$($FC -print-file-name=$LIB_FILE_STATIC) 
-
-	if [ $LIB_PATH_DYNAMIC != $LIB_FILE_DYNAMIC ] ; then
-        	echo "$LIB_FLAG library found: $LIB_PATH_DYNAMIC"
-	elif [ $LIB_PATH_STATIC != $LIB_FILE_STATIC ] ; then
-        	echo "$LIB_FLAG library found: $LIB_PATH_STATIC"
-	else
-        	echo "$LIB_FLAG library not found"
-		exit 1
-        fi
+                if [ "$LIB_PATH_DYNAMIC" != "$LIB_FILE_DYNAMIC" ]; then
+                    echo "$LIB_FLAG library found: $LIB_PATH_DYNAMIC"
+                elif [ "$LIB_PATH_STATIC" != "$LIB_FILE_STATIC" ]; then
+                    echo "$LIB_FLAG library found: $LIB_PATH_STATIC"
+                else
+                    echo "$LIB_FLAG library not found"
+                    exit 1
+                fi
+                ;;
+            *.so|*.a)
+                if [ ! -f "$LIB_FLAG" ]; then
+                    echo "$LIB_FLAG library file not found"
+                    exit 1
+                fi
+                ;;
+            *)
+                echo "Unsupported library flag: $LIB_FLAG"
+                exit 1
+                ;;
+        esac
     done
 done
 echo ""
@@ -527,6 +728,8 @@ echo "AIM_WFX = $AIM_WFX" >> CONFIG
 echo "AIM_H5 = $AIM_H5" >> CONFIG
 echo "OPENLOWDIN_ENABLE_AIM_DIRECT = $OPENLOWDIN_ENABLE_AIM_DIRECT" >> CONFIG
 echo "AIM_AMALGAMATION_DIR = $AIM_AMALGAMATION_DIR" >> CONFIG
+echo "AIM_DIRECT_LINALG_CFLAGS = $AIM_DIRECT_LINALG_CFLAGS" >> CONFIG
+echo "AIM_DIRECT_CBLAS_CFLAGS = $AIM_DIRECT_CBLAS_CFLAGS" >> CONFIG
 echo "JADAMILU_PLATFORM = $JADAMILU_PLATFORM" >> CONFIG
 echo "ALL_LIBS = $ALL_LIBS"  >> CONFIG
 echo "SED = $SED"  >> CONFIG
