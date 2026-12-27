@@ -38,6 +38,19 @@ module AimWfxExporter_
 
   private
 
+  !! symbols of the elements, for <Nuclear Names>
+  character(2), parameter, private :: AIM_ELEMENT_SYMBOLS(118) = [character(2) :: &
+    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", &
+    "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", &
+    "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", &
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", &
+    "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", &
+    "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", &
+    "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", &
+    "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", &
+    "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", &
+    "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"]
+
 contains
 
   subroutine AimWfxExporter_writeFile(state, path)
@@ -111,6 +124,14 @@ contains
       end do
       write (unitNo, "(A)") "</Molecular Orbital Spin Types>"
 
+      !! critic2 and Multiwfn require the names; a centre that is no element (a quantum nucleus, a ghost) has none
+      if (all(nint(state%atomicZ(1:state%nAtoms)) >= 1) .and. all(nint(state%atomicZ(1:state%nAtoms)) <= 118)) then
+        write (unitNo, "(A)") "<Nuclear Names>"
+        do i = 1, state%nAtoms
+          write (unitNo, "(1X,A,I0)") trim(AIM_ELEMENT_SYMBOLS(nint(state%atomicZ(i)))), i
+        end do
+        write (unitNo, "(A)") "</Nuclear Names>"
+      end if
       write (unitNo, "(A)") "<Atomic Numbers>"
       do i = 1, state%nAtoms
         write (unitNo, "(1X,I0)") max(0, nint(state%atomicZ(i)))
