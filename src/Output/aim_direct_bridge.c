@@ -1,4 +1,4 @@
-/* Copyright (C) 2026 Eric Brown */
+/* Copyright (C) 2026 Eric C. Brown */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
