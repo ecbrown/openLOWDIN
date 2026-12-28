@@ -515,8 +515,10 @@ if [ $extFile="lowdin" ]; then
 
     if [  $printOut = "T" ]; then
       lowdin$version $nameFile.aux | tee -a $nameFile.out
+      lowdinStatus=${PIPESTATUS[0]}
     else
       lowdin$version $nameFile.aux >> $nameFile.out 2> >(tee -a $nameFile.out >&2)
+      lowdinStatus=$?
     fi
 
     # list all files generated
@@ -581,12 +583,13 @@ else # [ $extFile="lowdin" ]
   exit 1
 fi
 
+# the outputs are back in the input directory: report the exit status of lowdin.x itself
 if [ $singleton = "T" ]; then
   cd $LOWDIN_SCRATCH
   chmod +w lowdin.pid
   # rm lowdin.pid
-  exit 0
+  exit ${lowdinStatus:-0}
 else
-  exit 0
+  exit ${lowdinStatus:-0}
 fi
 

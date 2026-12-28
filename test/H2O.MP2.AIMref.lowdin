@@ -1,0 +1,18 @@
+% Copyright (C) 2026 Eric C. Brown
+% AIM export of a run with a post-SCF total (MP2): the export is refused unless the SCF
+% reference is requested explicitly.
+GEOMETRY
+e-(O) STO-3G 0.000000 0.000000 0.111053
+e-(H) STO-3G 0.000000 0.757759 -0.444211
+e-(H) STO-3G 0.000000 -0.757759 -0.444211
+O dirac 0.000000 0.000000 0.111053
+H dirac 0.000000 0.757759 -0.444211
+H dirac 0.000000 -0.757759 -0.444211
+END GEOMETRY
+TASKS
+method = "RHF"
+mollerPlessetCorrection = 2
+END TASKS
+CONTROL
+readCoefficients=F
+END CONTROL

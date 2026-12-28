@@ -135,11 +135,39 @@ typedef struct ol_rdm_tensor_rec {
     double *real_values;
 } ol_rdm_tensor_rec;
 
+typedef struct ol_kv_rec {
+    char key[64];
+    char value[512];
+} ol_kv_rec;
+
+typedef struct ol_op_species_rec {
+    int32_t index;
+    char    symbol[32];
+    char    kind[32];
+    double  mass_me;
+    double  charge;
+    double  spin;
+    char    statistics[16];
+    double  n_particles;
+    char    spin_sector[32];
+    int32_t n_alpha;
+    int32_t n_beta;
+    int32_t n_ref;
+    int32_t *ref_centres;
+} ol_op_species_rec;
+
+typedef struct ol_energy_component_rec {
+    char   cls[32];
+    char   species_a[32];
+    char   species_b[32];
+    double value;
+} ol_energy_component_rec;
+
 typedef struct ol_rdm_coverage_rec {
     int64_t state_id;
     int64_t rank;
     int64_t species_count;
-    char species_by_leg[2][64];
+    char species_by_leg[3][64];
     char density_kind[64];
     char status[32];
     char reason[192];
@@ -210,6 +238,27 @@ typedef struct ol_aim_h5_doc {
     int32_t rdm_coverage_count;
     int32_t cap_rdm_coverage;
     ol_rdm_coverage_rec *rdm_coverage;
+
+    /* proposed layout AIM-MC-EXPORT-1: operator record, reference centres, energy ledger */
+    int32_t n_kv;
+    int32_t cap_kv;
+    ol_kv_rec *kv;
+    int32_t n_op_species;
+    int32_t cap_op_species;
+    ol_op_species_rec *op_species;
+    int32_t n_ref_centres;
+    int32_t *ref_centre;
+    int32_t *ref_species;
+    int32_t *ref_particle;
+    int32_t n_terms;
+    char    terms_state[32];
+    char    terms_identity[256];
+    char   (*term_names)[32];
+    double *term_values;
+    int32_t n_components;
+    char    comp_state[32];
+    char    comp_identity[256];
+    ol_energy_component_rec *components;
 } ol_aim_h5_doc;
 
 static void ol_copy_cstr(char *dst, size_t cap, const char *src, const char *fallback)
@@ -556,7 +605,8 @@ int32_t openlowdin_aim_h5_doc_set_state_1rdm(
 }
 
 int32_t openlowdin_aim_h5_doc_add_rdm_state(
-    void *doc_ptr, int64_t state_id, int64_t native_root, int32_t root_index_base, int32_t root_resolved,
+    void *doc_ptr, int64_t state_id, int32_t has_native_root, int64_t native_root,
+    int32_t root_index_base, int32_t root_resolved,
     int32_t has_ensemble_id, int64_t ensemble_id, int32_t has_ensemble_member, int32_t ensemble_member,
     int32_t has_multiplicity, int32_t multiplicity, int32_t has_spin_projection, double spin_projection,
     int32_t has_energy, double energy, int32_t has_ensemble_weight, double ensemble_weight,
@@ -565,7 +615,10 @@ int32_t openlowdin_aim_h5_doc_add_rdm_state(
     const char *data_status)
 {
     ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
-    if (!doc || state_id < 0 || native_root < 0 || (root_index_base != 0 && root_index_base != 1) ||
+    if (!doc || state_id < 0 || (has_native_root != 0 && has_native_root != 1) ||
+        (has_native_root && native_root < root_index_base) || (!has_native_root && native_root != -1) ||
+        (root_resolved && !has_native_root) ||
+        (root_index_base != 0 && root_index_base != 1) ||
         (root_resolved != 0 && root_resolved != 1) ||
         (has_ensemble_id != 0 && has_ensemble_id != 1) ||
         (has_ensemble_member != 0 && has_ensemble_member != 1) ||
@@ -595,7 +648,7 @@ int32_t openlowdin_aim_h5_doc_add_rdm_state(
     memset(state, 0, sizeof(*state));
     state->state_id = state_id;
     state->native_root = native_root;
-    state->has_native_root = 1;
+    state->has_native_root = has_native_root;
     state->root_index_base = root_index_base;
     state->root_resolved = root_resolved;
     state->has_ensemble_id = has_ensemble_id;
@@ -783,13 +836,15 @@ int32_t openlowdin_aim_h5_doc_add_rdm_tensor(
 
 int32_t openlowdin_aim_h5_doc_add_rdm_coverage(
     void *doc_ptr, int64_t state_id, int64_t rank, const char *species0, const char *species1,
-    const char *density_kind, const char *coverage_status, const char *reason)
+    const char *species2, const char *density_kind, const char *coverage_status, const char *reason)
 {
     ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
-    if (!doc || state_id < 0 || ol_rdm_state_index(doc, state_id) < 0 || (rank != 1 && rank != 2) ||
-        !species0 || !*species0 || !species1 || !density_kind || !*density_kind ||
+    const char *leg[3] = {species0, species1, species2};
+    if (!doc || state_id < 0 || ol_rdm_state_index(doc, state_id) < 0 || rank < 1 || rank > 3 ||
+        !species0 || !*species0 || !species1 || !species2 || !density_kind || !*density_kind ||
         !coverage_status || !reason) return -1;
-    if (rank == 2 && !*species1) return -1;
+    for (int64_t i = 0; i < rank; ++i)
+        if (!leg[i] || !*leg[i]) return -1;
     int active = strcmp(coverage_status, "AVAILABLE") == 0 ||
                  strcmp(coverage_status, "ACTIVE_SPACE_ONLY") == 0 ||
                  strcmp(coverage_status, "APPROXIMATE") == 0;
@@ -799,17 +854,21 @@ int32_t openlowdin_aim_h5_doc_add_rdm_coverage(
     int matches = 0;
     for (int32_t i = 0; i < doc->rdm_tensor_count; ++i) {
         const ol_rdm_tensor_rec *record = &doc->rdm_tensors[i];
-        if (record->state_id == state_id && record->rank == rank &&
-            strcmp(record->density_kind, density_kind) == 0 &&
-            strcmp(record->axes[0].species, species0) == 0 &&
-            (rank == 1 || strcmp(record->axes[1].species, species1) == 0)) ++matches;
+        if (record->state_id != state_id || record->rank != rank ||
+            strcmp(record->density_kind, density_kind) != 0) continue;
+        int same = 1;
+        for (int64_t k = 0; k < rank; ++k)
+            if (strcmp(record->axes[k].species, leg[k]) != 0) same = 0;
+        if (same) ++matches;
     }
     if (active != (matches > 0)) return -1;
     for (int32_t i = 0; i < doc->rdm_coverage_count; ++i) {
         const ol_rdm_coverage_rec *old = &doc->rdm_coverage[i];
-        if (old->state_id == state_id && old->rank == rank &&
-            strcmp(old->density_kind, density_kind) == 0 && strcmp(old->species_by_leg[0], species0) == 0 &&
-            (rank == 1 || strcmp(old->species_by_leg[1], species1) == 0)) return -1;
+        if (old->state_id != state_id || old->rank != rank || strcmp(old->density_kind, density_kind) != 0) continue;
+        int same = 1;
+        for (int64_t k = 0; k < rank; ++k)
+            if (strcmp(old->species_by_leg[k], leg[k]) != 0) same = 0;
+        if (same) return -1;
     }
     if (doc->rdm_coverage_count == INT32_MAX ||
         !ol_reserve_array((void **)&doc->rdm_coverage, &doc->cap_rdm_coverage,
@@ -819,11 +878,129 @@ int32_t openlowdin_aim_h5_doc_add_rdm_coverage(
     coverage->state_id = state_id;
     coverage->rank = rank;
     coverage->species_count = rank;
-    ol_copy_cstr(coverage->species_by_leg[0], sizeof(coverage->species_by_leg[0]), species0, "");
-    if (rank == 2) ol_copy_cstr(coverage->species_by_leg[1], sizeof(coverage->species_by_leg[1]), species1, "");
+    for (int64_t k = 0; k < rank; ++k)
+        ol_copy_cstr(coverage->species_by_leg[k], sizeof(coverage->species_by_leg[k]), leg[k], "");
     ol_copy_cstr(coverage->density_kind, sizeof(coverage->density_kind), density_kind, "");
     ol_copy_cstr(coverage->status, sizeof(coverage->status), coverage_status, "");
     ol_copy_cstr(coverage->reason, sizeof(coverage->reason), reason, "");
+    return 0;
+}
+
+/* ---- proposed layout AIM-MC-EXPORT-1: operator record, reference centres, energy ledger ---- */
+
+static void ol_copy_padded(char *dst, size_t cap, const char *src, size_t width)
+{
+    size_t n = width < cap - 1u ? width : cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+    while (n > 0 && dst[n - 1] == ' ') dst[--n] = '\0';
+}
+
+int32_t openlowdin_aim_h5_doc_add_operator_text(void *doc_ptr, const char *key, const char *value)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    if (!doc || !key || !*key || !value) return -1;
+    if (!ol_reserve_array((void **)&doc->kv, &doc->cap_kv, doc->n_kv + 1, sizeof(*doc->kv))) return -2;
+    ol_kv_rec *kv = &doc->kv[doc->n_kv++];
+    memset(kv, 0, sizeof(*kv));
+    ol_copy_cstr(kv->key, sizeof(kv->key), key, "");
+    ol_copy_cstr(kv->value, sizeof(kv->value), value, "");
+    return 0;
+}
+
+int32_t openlowdin_aim_h5_doc_add_operator_species(
+    void *doc_ptr, int32_t index, const char *symbol, const char *kind, double mass_me, double charge,
+    double spin, const char *statistics, double n_particles, const char *spin_sector, int32_t n_alpha,
+    int32_t n_beta, int32_t n_ref, const int32_t *ref_centres)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    if (!doc || index < 1 || !symbol || !*symbol || !kind || !statistics || !spin_sector || n_ref < 0 ||
+        (n_ref > 0 && !ref_centres)) return -1;
+    if (!ol_reserve_array((void **)&doc->op_species, &doc->cap_op_species, doc->n_op_species + 1,
+                          sizeof(*doc->op_species))) return -2;
+    ol_op_species_rec *sp = &doc->op_species[doc->n_op_species++];
+    memset(sp, 0, sizeof(*sp));
+    sp->index = index;
+    ol_copy_cstr(sp->symbol, sizeof(sp->symbol), symbol, "");
+    ol_copy_cstr(sp->kind, sizeof(sp->kind), kind, "");
+    sp->mass_me = mass_me;
+    sp->charge = charge;
+    sp->spin = spin;
+    ol_copy_cstr(sp->statistics, sizeof(sp->statistics), statistics, "");
+    sp->n_particles = n_particles;
+    ol_copy_cstr(sp->spin_sector, sizeof(sp->spin_sector), spin_sector, "");
+    sp->n_alpha = n_alpha;
+    sp->n_beta = n_beta;
+    sp->n_ref = n_ref;
+    if (n_ref > 0) {
+        sp->ref_centres = (int32_t *)ol_dup_bytes(ref_centres, (size_t)n_ref * sizeof(int32_t));
+        if (!sp->ref_centres) return -2;
+    }
+    return 0;
+}
+
+int32_t openlowdin_aim_h5_doc_set_reference_centres(
+    void *doc_ptr, int32_t n, const int32_t *centre, const int32_t *species, const int32_t *particle)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    if (!doc || n < 0 || (n > 0 && (!centre || !species || !particle))) return -1;
+    free(doc->ref_centre);
+    free(doc->ref_species);
+    free(doc->ref_particle);
+    doc->ref_centre = doc->ref_species = doc->ref_particle = NULL;
+    doc->n_ref_centres = 0;
+    if (n == 0) return 0;
+    doc->ref_centre = (int32_t *)ol_dup_bytes(centre, (size_t)n * sizeof(int32_t));
+    doc->ref_species = (int32_t *)ol_dup_bytes(species, (size_t)n * sizeof(int32_t));
+    doc->ref_particle = (int32_t *)ol_dup_bytes(particle, (size_t)n * sizeof(int32_t));
+    if (!doc->ref_centre || !doc->ref_species || !doc->ref_particle) return -2;
+    doc->n_ref_centres = n;
+    return 0;
+}
+
+/* names: n fixed-width fields of 32 bytes (blank padded) */
+int32_t openlowdin_aim_h5_doc_set_native_terms(
+    void *doc_ptr, const char *state, const char *identity, int32_t n, const char *names, const double *values)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    if (!doc || !state || !identity || n < 1 || !names || !values) return -1;
+    free(doc->term_names);
+    free(doc->term_values);
+    doc->term_names = (char (*)[32])calloc((size_t)n, 32u);
+    doc->term_values = (double *)ol_dup_bytes(values, (size_t)n * sizeof(double));
+    if (!doc->term_names || !doc->term_values) return -2;
+    for (int32_t k = 0; k < n; ++k) {
+        ol_copy_padded(doc->term_names[k], 32u, names + (size_t)k * 32u, 32u);
+        if (!doc->term_names[k][0] || !isfinite(values[k])) return -1;
+    }
+    doc->n_terms = n;
+    ol_copy_cstr(doc->terms_state, sizeof(doc->terms_state), state, "");
+    ol_copy_cstr(doc->terms_identity, sizeof(doc->terms_identity), identity, "");
+    return 0;
+}
+
+/* classes, species_a, species_b: n fixed-width fields of 32 bytes (blank padded) */
+int32_t openlowdin_aim_h5_doc_set_energy_components(
+    void *doc_ptr, const char *state, const char *identity, int32_t n, const char *classes,
+    const char *species_a, const char *species_b, const double *values)
+{
+    ol_aim_h5_doc *doc = (ol_aim_h5_doc *)doc_ptr;
+    if (!doc || !state || !identity || n < 1 || !classes || !species_a || !species_b || !values) return -1;
+    free(doc->components);
+    doc->components = (ol_energy_component_rec *)calloc((size_t)n, sizeof(*doc->components));
+    if (!doc->components) return -2;
+    for (int32_t k = 0; k < n; ++k) {
+        ol_copy_padded(doc->components[k].cls, sizeof(doc->components[k].cls), classes + (size_t)k * 32u, 32u);
+        ol_copy_padded(doc->components[k].species_a, sizeof(doc->components[k].species_a),
+                       species_a + (size_t)k * 32u, 32u);
+        ol_copy_padded(doc->components[k].species_b, sizeof(doc->components[k].species_b),
+                       species_b + (size_t)k * 32u, 32u);
+        doc->components[k].value = values[k];
+        if (!doc->components[k].cls[0] || !isfinite(values[k])) return -1;
+    }
+    doc->n_components = n;
+    ol_copy_cstr(doc->comp_state, sizeof(doc->comp_state), state, "");
+    ol_copy_cstr(doc->comp_identity, sizeof(doc->comp_identity), identity, "");
     return 0;
 }
 
@@ -978,6 +1155,15 @@ void openlowdin_aim_h5_doc_destroy(void *doc_ptr)
     free(doc->rdm_basis_roots);
     free(doc->rdm_tensors);
     free(doc->rdm_coverage);
+    free(doc->kv);
+    for (int32_t i = 0; i < doc->n_op_species; ++i) free(doc->op_species[i].ref_centres);
+    free(doc->op_species);
+    free(doc->ref_centre);
+    free(doc->ref_species);
+    free(doc->ref_particle);
+    free(doc->term_names);
+    free(doc->term_values);
+    free(doc->components);
     free(doc);
 }
 
@@ -1631,6 +1817,98 @@ static int ol_write_h5_locked(const ol_aim_h5_doc *doc, const char *tmp_path)
                      ol_put_f64_arr(gs, "gamma_ea", 1, dea, sp->gamma_ea);
             }
             H5Gclose(gs);
+        }
+    }
+
+    /* host energy manifest (DIRAC contract): /system/native_energy_terms */
+    if (ok && doc->n_terms > 0) {
+        hid_t g_nt = ol_group_create(g_sys, "native_energy_terms");
+        if (g_nt < 0) {
+            ok = 0;
+        } else {
+            hsize_t dn[1] = { (hsize_t)doc->n_terms };
+            ok = ol_put_str_scalar(g_nt, "state", doc->terms_state) &&
+                 ol_put_str_scalar(g_nt, "identity", doc->terms_identity) &&
+                 ol_put_str_arr(g_nt, "names", (size_t)doc->n_terms, 32u, (const char *)doc->term_names) &&
+                 ol_put_f64_arr(g_nt, "values_hartree", 1, dn, doc->term_values);
+            H5Gclose(g_nt);
+        }
+    }
+
+    /* operator record, finest energy table and quantum reference centres: /multicomponent/... */
+    if (ok && (doc->n_kv > 0 || doc->n_op_species > 0)) {
+        hid_t g_op = ol_group_create(g_mc, "operator");
+        if (g_op < 0) {
+            ok = 0;
+        } else {
+            for (int32_t i = 0; ok && i < doc->n_kv; ++i)
+                ok = ol_put_str_scalar(g_op, doc->kv[i].key, doc->kv[i].value);
+            ok = ok && ol_put_i32_scalar(g_op, "species_count", doc->n_op_species);
+            for (int32_t i = 0; ok && i < doc->n_op_species; ++i) {
+                const ol_op_species_rec *sp = &doc->op_species[i];
+                char gname[40];
+                (void)snprintf(gname, sizeof(gname), "species_%d", (int)sp->index);
+                hid_t gs = ol_group_create(g_op, gname);
+                if (gs < 0) { ok = 0; break; }
+                ok = ol_put_i32_scalar(gs, "index", sp->index) &&
+                     ol_put_str_scalar(gs, "symbol", sp->symbol) &&
+                     ol_put_str_scalar(gs, "kind", sp->kind) &&
+                     ol_put_f64_scalar(gs, "mass_me", sp->mass_me) &&
+                     ol_put_f64_scalar(gs, "charge", sp->charge) &&
+                     ol_put_f64_scalar(gs, "spin", sp->spin) &&
+                     ol_put_str_scalar(gs, "statistics", sp->statistics) &&
+                     ol_put_f64_scalar(gs, "particle_count", sp->n_particles) &&
+                     ol_put_str_scalar(gs, "spin_sector", sp->spin_sector) &&
+                     ol_put_i32_scalar(gs, "n_alpha", sp->n_alpha) &&
+                     ol_put_i32_scalar(gs, "n_beta", sp->n_beta);
+                if (ok && sp->n_ref > 0) {
+                    hsize_t dr[1] = { (hsize_t)sp->n_ref };
+                    ok = ol_put_i32_arr(gs, "reference_centers", 1, dr, sp->ref_centres);
+                }
+                H5Gclose(gs);
+            }
+            H5Gclose(g_op);
+        }
+    }
+    if (ok && doc->n_ref_centres > 0) {
+        hid_t g_rc = ol_group_create(g_mc, "quantum_reference_centers");
+        if (g_rc < 0) {
+            ok = 0;
+        } else {
+            hsize_t dr[1] = { (hsize_t)doc->n_ref_centres };
+            ok = ol_put_i32_arr(g_rc, "centre_index", 1, dr, doc->ref_centre) &&
+                 ol_put_i32_arr(g_rc, "species_index", 1, dr, doc->ref_species) &&
+                 ol_put_i32_arr(g_rc, "particle_index", 1, dr, doc->ref_particle);
+            H5Gclose(g_rc);
+        }
+    }
+    if (ok && doc->n_components > 0) {
+        hid_t g_ec = ol_group_create(g_mc, "energy_components");
+        if (g_ec < 0) {
+            ok = 0;
+        } else {
+            size_t n = (size_t)doc->n_components;
+            char *cls = (char *)calloc(n, 32u), *sa = (char *)calloc(n, 32u), *sb = (char *)calloc(n, 32u);
+            double *val = (double *)calloc(n, sizeof(double));
+            if (!cls || !sa || !sb || !val) {
+                ok = 0;
+            } else {
+                for (size_t k = 0; k < n; ++k) {
+                    memcpy(cls + k * 32u, doc->components[k].cls, 31u);
+                    memcpy(sa + k * 32u, doc->components[k].species_a, 31u);
+                    memcpy(sb + k * 32u, doc->components[k].species_b, 31u);
+                    val[k] = doc->components[k].value;
+                }
+                hsize_t dn[1] = { (hsize_t)n };
+                ok = ol_put_str_scalar(g_ec, "state", doc->comp_state) &&
+                     ol_put_str_scalar(g_ec, "identity", doc->comp_identity) &&
+                     ol_put_str_arr(g_ec, "class", n, 32u, cls) &&
+                     ol_put_str_arr(g_ec, "species_a", n, 32u, sa) &&
+                     ol_put_str_arr(g_ec, "species_b", n, 32u, sb) &&
+                     ol_put_f64_arr(g_ec, "values_hartree", 1, dn, val);
+            }
+            free(cls); free(sa); free(sb); free(val);
+            H5Gclose(g_ec);
         }
     }
 

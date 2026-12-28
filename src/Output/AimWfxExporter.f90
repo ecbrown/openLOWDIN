@@ -62,6 +62,7 @@ contains
     integer(8) :: pairIndex, totalEA
     character(512) :: tmpPath
 
+    if (state%refused) return
     tmpPath = trim(path)//".tmp"
     open (newunit=unitNo, file=trim(tmpPath), status="replace", action="write")
 
@@ -89,7 +90,7 @@ contains
       write (unitNo, "(A)") " 0"
       write (unitNo, "(A)") "</Number of Perturbations>"
       write (unitNo, "(A)") "<Net Charge>"
-      write (unitNo, "(1X,ES23.15E3)") sum(state%atomicZ(1:state%nAtoms)) - state%nElectrons
+      write (unitNo, "(1X,ES23.15E3)") state%netCharge
       write (unitNo, "(A)") "</Net Charge>"
       write (unitNo, "(A)") "<Number of Electrons>"
       if (abs(state%nElectrons - nint(state%nElectrons)) <= 1.0D-6) then
@@ -341,6 +342,9 @@ contains
       write (unitNo, "(A)") "</Non-BO Quantum Species>"
     end if
 
+    call wfx_write_quantum_reference_centers(unitNo, state)
+    call wfx_write_operator_record(unitNo, state)
+    call wfx_write_energy_terms(unitNo, state)
     call wfx_write_rdm_archive(unitNo, state)
 
     write (unitNo, "(A)") "<End of WFX File>"
@@ -418,25 +422,27 @@ contains
       associate (root => state%rdmStates(i))
         write (unitNo, "(A)") "<AIM State Identity Record>"
         call wfx_write_i64_tag(unitNo, "AIM State ID", root%stateID)
-        call wfx_write_text_tag(unitNo, "AIM Producer", root%producer)
-        call wfx_write_text_tag(unitNo, "AIM Method", root%method)
-        call wfx_write_int_tag(unitNo, "AIM Has Native Root", 1)
-        call wfx_write_i64_tag(unitNo, "AIM Native Root", root%nativeRoot)
-        call wfx_write_int_tag(unitNo, "AIM Native Root Index Base", root%rootIndexBase)
-        call wfx_write_int_tag(unitNo, "AIM Native Root Resolved", root%rootResolved)
-        call wfx_write_text_tag(unitNo, "AIM State Symmetry", root%symmetry)
-        call wfx_write_text_tag(unitNo, "AIM State Spin Sector", root%spinSector)
+        call wfx_write_identity_text_tag(unitNo, "AIM Producer", root%producer)
+        call wfx_write_identity_text_tag(unitNo, "AIM Method", root%method)
+        call wfx_write_int_tag(unitNo, "AIM Has Native Root", root%hasNativeRoot)
+        if (root%hasNativeRoot /= 0) then
+          call wfx_write_i64_tag(unitNo, "AIM Native Root", root%nativeRoot)
+          call wfx_write_int_tag(unitNo, "AIM Native Root Index Base", root%rootIndexBase)
+          call wfx_write_int_tag(unitNo, "AIM Native Root Resolved", root%rootResolved)
+        end if
+        call wfx_write_identity_text_tag(unitNo, "AIM State Symmetry", root%symmetry)
+        call wfx_write_identity_text_tag(unitNo, "AIM State Spin Sector", root%spinSector)
         call wfx_write_int_tag(unitNo, "AIM Has State Multiplicity", root%hasMultiplicity)
         if (root%hasMultiplicity /= 0) call wfx_write_int_tag(unitNo, "AIM State Multiplicity", root%multiplicity)
         call wfx_write_int_tag(unitNo, "AIM Has State Spin Projection", root%hasSpinProjection)
         if (root%hasSpinProjection /= 0) &
           call wfx_write_real_tag(unitNo, "AIM State Spin Projection", root%spinProjection)
-        call wfx_write_text_tag(unitNo, "AIM State Label", root%label)
+        call wfx_write_identity_text_tag(unitNo, "AIM State Label", root%label)
         call wfx_write_int_tag(unitNo, "AIM Has State Energy", root%hasEnergy)
         if (root%hasEnergy /= 0) call wfx_write_real_tag(unitNo, "AIM State Energy Hartree", root%energy)
         call wfx_write_int_tag(unitNo, "AIM Has Ensemble ID", root%hasEnsembleID)
         if (root%hasEnsembleID /= 0) call wfx_write_i64_tag(unitNo, "AIM Ensemble ID", root%ensembleID)
-        call wfx_write_text_tag(unitNo, "AIM Ensemble Label", root%ensembleLabel)
+        call wfx_write_identity_text_tag(unitNo, "AIM Ensemble Label", root%ensembleLabel)
         call wfx_write_int_tag(unitNo, "AIM Has Ensemble Member", root%hasEnsembleMember)
         if (root%hasEnsembleMember /= 0) call wfx_write_int_tag(unitNo, "AIM Ensemble Member", root%ensembleMember)
         call wfx_write_int_tag(unitNo, "AIM Has Ensemble Weight", root%hasEnsembleWeight)
@@ -444,7 +450,7 @@ contains
         call wfx_write_int_tag(unitNo, "AIM State Solved", root%solved)
         call wfx_write_int_tag(unitNo, "AIM State Converged", root%converged)
         call wfx_write_int_tag(unitNo, "AIM State Selected", root%selected)
-        call wfx_write_text_tag(unitNo, "AIM State Data Status", root%dataStatus)
+        call wfx_write_identity_text_tag(unitNo, "AIM State Data Status", root%dataStatus)
         if (root%selected /= 0) then
           call wfx_write_rdm_block_link(unitNo, -1_8, 1_8, 1, "PRIMARY_ORBITALS", "PRIMARY_ORBITALS")
         end if
@@ -560,6 +566,126 @@ contains
     write (unitNo, "(A)") "</AIM RDM Block Link>"
   end subroutine wfx_write_rdm_block_link
 
+  !> Text of a state identity record: AIM exposes it through a 128-byte field, so a longer value is a
+  !! programming error, not data to truncate.
+  subroutine wfx_write_identity_text_tag(unitNo, tag, value)
+    implicit none
+    integer, intent(in) :: unitNo
+    character(*), intent(in) :: tag, value
+    if (len_trim(value) > 127) then
+      call Exception_stopError("State identity text longer than 127 bytes: "//trim(tag), "wfx_write_identity_text_tag")
+    end if
+    call wfx_write_text_tag(unitNo, tag, value)
+  end subroutine wfx_write_identity_text_tag
+
+  !> <AIM Quantum Reference Centers>: standard-array centres that stand for quantum nuclei (charge 0).
+  subroutine wfx_write_quantum_reference_centers(unitNo, state)
+    implicit none
+    integer, intent(in) :: unitNo
+    type(AimExportState), intent(in) :: state
+    integer :: k
+    if (state%nRefCentres <= 0) return
+    write (unitNo, "(A)") "<AIM Quantum Reference Centers>"
+    write (unitNo, "(A)") " centre_index species_index particle_index"
+    do k = 1, state%nRefCentres
+      write (unitNo, "(3(1X,I0))") state%refCentre(k), state%refSpecies(k), state%refParticle(k)
+    end do
+    write (unitNo, "(A)") "</AIM Quantum Reference Centers>"
+  end subroutine wfx_write_quantum_reference_centers
+
+  !> <AIM Multicomponent Operator> (proposed layout AIM-MC-EXPORT-1).
+  subroutine wfx_write_operator_record(unitNo, state)
+    implicit none
+    integer, intent(in) :: unitNo
+    type(AimExportState), intent(in) :: state
+    integer :: k, j
+
+    write (unitNo, "(A)") "<AIM Multicomponent Operator>"
+    call wfx_write_text_tag(unitNo, "AIM Operator Layout Version", "AIM-MC-EXPORT-1 openLOWDIN proposed")
+    call wfx_write_text_tag(unitNo, "AIM Operator Class", "NONRELATIVISTIC_COULOMB")
+    call wfx_write_text_tag(unitNo, "AIM Operator Nuclear Treatment", state%nuclearTreatment)
+    call wfx_write_text_tag(unitNo, "AIM Operator Method", state%operatorMethod)
+    call wfx_write_text_tag(unitNo, "AIM Operator Model Label", state%model)
+    call wfx_write_int_tag(unitNo, "AIM Operator Quantum Nuclei Are Point Charges", 0)
+    call wfx_write_text_tag(unitNo, "AIM Operator Exchange Fraction", state%exchangeFractionNote)
+    call wfx_write_text_tag(unitNo, "AIM Operator Density Functional", state%densityFunctional)
+    call wfx_write_text_tag(unitNo, "AIM Operator Interspecies Correlation", state%interspeciesCorrelation)
+    call wfx_write_text_tag(unitNo, "AIM Operator Solvent", state%solvent)
+    call wfx_write_text_tag(unitNo, "AIM Operator External Terms", state%externalTerms)
+    call wfx_write_text_tag(unitNo, "AIM Operator Kinetic Modifiers", state%kineticModifiers)
+    call wfx_write_int_tag(unitNo, "AIM Operator Fixed Charge Count", state%nFixedCharges)
+    call wfx_write_text_tag(unitNo, "AIM Operator Energy Terms Status", state%ledger%status)
+    if (state%hasElectrons) then
+      call wfx_write_text_tag(unitNo, "AIM Operator Electron Orbital Set", state%orbitalSetKind)
+      write (unitNo, "(A)") "<AIM Operator Electron Orbital Set Check>"
+      write (unitNo, "(1X,A,1X,ES23.15E3)") "gram_deviation", state%orbitalGramDeviation
+      write (unitNo, "(1X,A,1X,ES23.15E3)") "projection_residual", state%orbitalProjectionResidual
+      write (unitNo, "(1X,A,1X,I0)") "alpha_orbitals", state%nAlphaOrbitals
+      write (unitNo, "(1X,A,1X,I0)") "beta_orbitals", state%nBetaOrbitals
+      write (unitNo, "(1X,A,1X,I0)") "exported_orbitals", state%nEMO
+      write (unitNo, "(A)") "</AIM Operator Electron Orbital Set Check>"
+    end if
+    call wfx_write_int_tag(unitNo, "AIM Operator Species Count", state%nOpSpecies)
+    do k = 1, state%nOpSpecies
+      associate (op => state%opSpecies(k))
+        write (unitNo, "(A)") "<AIM Operator Species>"
+        call wfx_write_int_tag(unitNo, "AIM Species Index", op%index)
+        call wfx_write_text_tag(unitNo, "AIM Species Symbol", op%symbol)
+        call wfx_write_text_tag(unitNo, "AIM Species Kind", op%kind)
+        call wfx_write_real_tag(unitNo, "AIM Species Mass Me", op%massMe)
+        call wfx_write_real_tag(unitNo, "AIM Species Charge", op%charge)
+        call wfx_write_real_tag(unitNo, "AIM Species Spin", op%spin)
+        call wfx_write_text_tag(unitNo, "AIM Species Statistics", op%statistics)
+        call wfx_write_real_tag(unitNo, "AIM Species Particle Count", op%nParticles)
+        call wfx_write_text_tag(unitNo, "AIM Species Spin Sector", op%spinSector)
+        if (trim(op%kind) == "ELECTRON") then
+          write (unitNo, "(A)") "<AIM Species Spin Counts>"
+          write (unitNo, "(2(1X,I0))") op%nAlpha, op%nBeta
+          write (unitNo, "(A)") "</AIM Species Spin Counts>"
+        end if
+        if (op%nRefCenters > 0) then
+          write (unitNo, "(A)") "<AIM Species Reference Centers>"
+          write (unitNo, "(*(1X,I0))") (op%refCenters(j), j=1, op%nRefCenters)
+          write (unitNo, "(A)") "</AIM Species Reference Centers>"
+        end if
+        write (unitNo, "(A)") "</AIM Operator Species>"
+      end associate
+    end do
+    write (unitNo, "(A)") "</AIM Multicomponent Operator>"
+  end subroutine wfx_write_operator_record
+
+  !> <AIM Native Energy Terms> (DIRAC contract) and <AIM Multicomponent Energy Components>.
+  subroutine wfx_write_energy_terms(unitNo, state)
+    implicit none
+    integer, intent(in) :: unitNo
+    type(AimExportState), intent(in) :: state
+    integer :: k
+    character(32) :: tokenA, tokenB
+
+    if (.not. state%ledger%present) return
+    write (unitNo, "(A)") "<AIM Native Energy Terms>"
+    write (unitNo, "(A)") " STATE "//trim(state%ledger%stateTag)
+    write (unitNo, "(A)") " IDENTITY "//trim(state%ledger%identity)
+    do k = 1, state%ledger%nTerms
+      write (unitNo, "(1X,A,1X,ES24.16E3)") trim(state%ledger%terms(k)%name), state%ledger%terms(k)%value
+    end do
+    write (unitNo, "(A)") "</AIM Native Energy Terms>"
+
+    write (unitNo, "(A)") "<AIM Multicomponent Energy Components>"
+    write (unitNo, "(A)") " STATE "//trim(state%ledger%stateTag)
+    write (unitNo, "(A)") " IDENTITY total = sum of the lines below; species are symbols of the operator table, - when unused"
+    do k = 1, state%ledger%nComponents
+      associate (c => state%ledger%components(k))
+        tokenA = "-"
+        tokenB = "-"
+        if (c%speciesA > 0) tokenA = state%opSpecies(c%speciesA)%symbol
+        if (c%speciesB > 0) tokenB = state%opSpecies(c%speciesB)%symbol
+        write (unitNo, "(1X,A,1X,A,1X,A,1X,ES24.16E3)") trim(c%class), trim(tokenA), trim(tokenB), c%value
+      end associate
+    end do
+    write (unitNo, "(A)") "</AIM Multicomponent Energy Components>"
+  end subroutine wfx_write_energy_terms
+
   subroutine wfx_write_text_tag(unitNo, tag, value)
     implicit none
     integer, intent(in) :: unitNo
@@ -621,7 +747,12 @@ contains
     call AimStateBuilder_getExportPrefix(basePrefix)
     outPath = trim(basePrefix)//".aim.wfx"
     call AimStateBuilder_build(state)
-    call AimWfxExporter_writeFile(state, trim(outPath))
+    if (state%refused) then
+      call AimStateBuilder_reportRefusal(state, ".", trim(basePrefix))
+      outPath = ""
+    else
+      call AimWfxExporter_writeFile(state, trim(outPath))
+    end if
     call AimStateBuilder_destroy(state)
   end subroutine AimWfxExporter_exportDefault
 
@@ -639,6 +770,11 @@ contains
     wfxPath = trim(adjustl(exportDir))//"/"//trim(basePrefix)//".in.wfx"
 
     call AimStateBuilder_build(state)
+    if (state%refused) then
+      call AimStateBuilder_reportRefusal(state, trim(adjustl(exportDir)), trim(basePrefix))
+      call AimStateBuilder_destroy(state)
+      return
+    end if
     call AimWfxExporter_writeFile(state, trim(wfxPath))
     call AimStateBuilder_destroy(state)
     write (*, "(A,A)") " [AIM-WFX-3.0] Exported: ", trim(wfxPath)

@@ -105,7 +105,7 @@ module AimH5Exporter_
     end function openlowdin_aim_h5_doc_add_species
 
     function openlowdin_aim_h5_doc_add_rdm_state( &
-        doc_ptr, state_id, native_root, root_index_base, root_resolved, has_ensemble_id, ensemble_id, &
+        doc_ptr, state_id, has_native_root, native_root, root_index_base, root_resolved, has_ensemble_id, ensemble_id, &
         has_ensemble_member, ensemble_member, has_multiplicity, multiplicity, has_spin_projection, spin_projection, &
         has_energy, energy, has_ensemble_weight, ensemble_weight, solved, converged, selected, &
         producer, method, symmetry, spin_sector, label, ensemble_label, data_status) &
@@ -113,7 +113,7 @@ module AimH5Exporter_
       import :: c_ptr, c_char, c_int32_t, c_int64_t, c_double
       type(c_ptr), value :: doc_ptr
       integer(c_int64_t), value :: state_id, native_root, ensemble_id
-      integer(c_int32_t), value :: root_index_base, root_resolved, has_ensemble_id, has_ensemble_member
+      integer(c_int32_t), value :: has_native_root, root_index_base, root_resolved, has_ensemble_id, has_ensemble_member
       integer(c_int32_t), value :: ensemble_member, has_multiplicity, multiplicity, has_spin_projection
       integer(c_int32_t), value :: has_energy, has_ensemble_weight, solved, converged, selected
       real(c_double), value :: spin_projection, energy, ensemble_weight
@@ -169,14 +169,66 @@ module AimH5Exporter_
     end function openlowdin_aim_h5_doc_add_rdm_tensor
 
     function openlowdin_aim_h5_doc_add_rdm_coverage( &
-        doc_ptr, state_id, rank, species0, species1, density_kind, coverage_status, reason) &
+        doc_ptr, state_id, rank, species0, species1, species2, density_kind, coverage_status, reason) &
         bind(C, name="openlowdin_aim_h5_doc_add_rdm_coverage")
       import :: c_ptr, c_char, c_int32_t, c_int64_t
       type(c_ptr), value :: doc_ptr
       integer(c_int64_t), value :: state_id, rank
-      character(kind=c_char), intent(in) :: species0(*), species1(*), density_kind(*), coverage_status(*), reason(*)
+      character(kind=c_char), intent(in) :: species0(*), species1(*), species2(*)
+      character(kind=c_char), intent(in) :: density_kind(*), coverage_status(*), reason(*)
       integer(c_int32_t) :: openlowdin_aim_h5_doc_add_rdm_coverage
     end function openlowdin_aim_h5_doc_add_rdm_coverage
+
+    function openlowdin_aim_h5_doc_add_operator_text(doc_ptr, key, value) &
+        bind(C, name="openlowdin_aim_h5_doc_add_operator_text")
+      import :: c_ptr, c_char, c_int32_t
+      type(c_ptr), value :: doc_ptr
+      character(kind=c_char), intent(in) :: key(*), value(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_operator_text
+    end function openlowdin_aim_h5_doc_add_operator_text
+
+    function openlowdin_aim_h5_doc_add_operator_species( &
+        doc_ptr, index, symbol, kind, mass_me, charge, spin, statistics, n_particles, spin_sector, &
+        n_alpha, n_beta, n_ref, ref_centres) &
+        bind(C, name="openlowdin_aim_h5_doc_add_operator_species")
+      import :: c_ptr, c_char, c_int32_t, c_double
+      type(c_ptr), value :: doc_ptr, ref_centres
+      integer(c_int32_t), value :: index, n_alpha, n_beta, n_ref
+      character(kind=c_char), intent(in) :: symbol(*), kind(*), statistics(*), spin_sector(*)
+      real(c_double), value :: mass_me, charge, spin, n_particles
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_add_operator_species
+    end function openlowdin_aim_h5_doc_add_operator_species
+
+    function openlowdin_aim_h5_doc_set_reference_centres(doc_ptr, n, centre, species, particle) &
+        bind(C, name="openlowdin_aim_h5_doc_set_reference_centres")
+      import :: c_ptr, c_int32_t
+      type(c_ptr), value :: doc_ptr, centre, species, particle
+      integer(c_int32_t), value :: n
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_set_reference_centres
+    end function openlowdin_aim_h5_doc_set_reference_centres
+
+    function openlowdin_aim_h5_doc_set_native_terms(doc_ptr, state, identity, n, names, values) &
+        bind(C, name="openlowdin_aim_h5_doc_set_native_terms")
+      import :: c_ptr, c_char, c_int32_t, c_double
+      type(c_ptr), value :: doc_ptr
+      character(kind=c_char), intent(in) :: state(*), identity(*)
+      integer(c_int32_t), value :: n
+      character(kind=c_char), intent(in) :: names(*)
+      real(c_double), intent(in) :: values(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_set_native_terms
+    end function openlowdin_aim_h5_doc_set_native_terms
+
+    function openlowdin_aim_h5_doc_set_energy_components( &
+        doc_ptr, state, identity, n, classes, species_a, species_b, values) &
+        bind(C, name="openlowdin_aim_h5_doc_set_energy_components")
+      import :: c_ptr, c_char, c_int32_t, c_double
+      type(c_ptr), value :: doc_ptr
+      character(kind=c_char), intent(in) :: state(*), identity(*)
+      integer(c_int32_t), value :: n
+      character(kind=c_char), intent(in) :: classes(*), species_a(*), species_b(*)
+      real(c_double), intent(in) :: values(*)
+      integer(c_int32_t) :: openlowdin_aim_h5_doc_set_energy_components
+    end function openlowdin_aim_h5_doc_set_energy_components
 
     function openlowdin_aim_h5_doc_write(doc_ptr, out_path) &
         bind(C, name="openlowdin_aim_h5_doc_write")
@@ -223,12 +275,12 @@ contains
       if (present(statusOut)) statusOut = -1
       return
     end if
+    if (state%refused) then
+      if (present(statusOut)) statusOut = -3
+      return
+    end if
 
-    netCharge = 0.0_c_double
-    do i = 1, state%nAtoms
-      netCharge = netCharge + real(state%atomicZ(i), c_double)
-    end do
-    netCharge = netCharge - real(state%nElectrons, c_double)
+    netCharge = real(state%netCharge, c_double)
 
     pAtomZ = c_null_ptr
     pAtomXYZ = c_null_ptr
@@ -368,6 +420,12 @@ contains
       if (present(statusOut)) statusOut = int(rc)
       return
     end if
+    rc = AimH5Exporter_addOperatorRecord(doc, state)
+    if (rc /= 0_c_int32_t) then
+      call openlowdin_aim_h5_doc_destroy(doc)
+      if (present(statusOut)) statusOut = int(rc)
+      return
+    end if
 
     rc = 0_c_int32_t
     do s = 1, state%nQSpecies
@@ -451,7 +509,7 @@ contains
     do i = 1, state%rdmStateCount
       associate (root => state%rdmStates(i))
         rc = openlowdin_aim_h5_doc_add_rdm_state( &
-            doc, int(root%stateID, c_int64_t), int(root%nativeRoot, c_int64_t), &
+            doc, int(root%stateID, c_int64_t), int(root%hasNativeRoot, c_int32_t), int(root%nativeRoot, c_int64_t), &
             int(root%rootIndexBase, c_int32_t), int(root%rootResolved, c_int32_t), &
             int(root%hasEnsembleID, c_int32_t), int(root%ensembleID, c_int64_t), &
             int(root%hasEnsembleMember, c_int32_t), int(root%ensembleMember, c_int32_t), &
@@ -537,12 +595,122 @@ contains
         rc = openlowdin_aim_h5_doc_add_rdm_coverage( &
             doc, int(coverage%stateID, c_int64_t), int(coverage%rank, c_int64_t), &
             trim(coverage%speciesLeg(1))//c_null_char, trim(coverage%speciesLeg(2))//c_null_char, &
+            trim(coverage%speciesLeg(3))//c_null_char, &
             trim(coverage%densityKind)//c_null_char, trim(coverage%status)//c_null_char, &
             trim(coverage%reason)//c_null_char)
         if (rc /= 0_c_int32_t) return
       end associate
     end do
   end function AimH5Exporter_addRDMArchive
+
+  !> Operator record, quantum reference centres and energy ledger (proposed layout AIM-MC-EXPORT-1).
+  integer(c_int32_t) function AimH5Exporter_addOperatorRecord(doc, state) result(rc)
+    implicit none
+    type(c_ptr), intent(in) :: doc
+    type(AimExportState), intent(in), target :: state
+    integer :: k, n
+    integer(c_int32_t), allocatable, target :: refC(:), refS(:), refP(:)
+    character(kind=c_char, len=32), allocatable, target :: names(:), classes(:), speciesA(:), speciesB(:)
+    real(c_double), allocatable :: values(:)
+    type(c_ptr) :: pRef
+    character(32) :: tokenA, tokenB
+    character(64) :: line
+
+    rc = 0_c_int32_t
+    rc = openlowdin_aim_h5_doc_add_operator_text(doc, "layout_version"//c_null_char, &
+           "AIM-MC-EXPORT-1 openLOWDIN proposed"//c_null_char)
+    if (rc /= 0) return
+    rc = addText("operator_class", "NONRELATIVISTIC_COULOMB"); if (rc /= 0) return
+    rc = addText("nuclear_treatment", state%nuclearTreatment); if (rc /= 0) return
+    rc = addText("method", state%operatorMethod); if (rc /= 0) return
+    rc = addText("model_label", state%model); if (rc /= 0) return
+    rc = addText("quantum_nuclei_are_point_charges", "0"); if (rc /= 0) return
+    rc = addText("exchange_fraction", state%exchangeFractionNote); if (rc /= 0) return
+    rc = addText("density_functional", state%densityFunctional); if (rc /= 0) return
+    rc = addText("interspecies_correlation", state%interspeciesCorrelation); if (rc /= 0) return
+    rc = addText("solvent", state%solvent); if (rc /= 0) return
+    rc = addText("external_terms", state%externalTerms); if (rc /= 0) return
+    rc = addText("kinetic_modifiers", state%kineticModifiers); if (rc /= 0) return
+    write (line, '(I0)') state%nFixedCharges
+    rc = addText("fixed_charge_count", line); if (rc /= 0) return
+    rc = addText("energy_terms_status", state%ledger%status); if (rc /= 0) return
+    if (state%hasElectrons) then
+      rc = addText("electron_orbital_set", state%orbitalSetKind); if (rc /= 0) return
+      write (line, '(ES23.15E3)') state%orbitalGramDeviation
+      rc = addText("electron_orbital_gram_deviation", line); if (rc /= 0) return
+      write (line, '(ES23.15E3)') state%orbitalProjectionResidual
+      rc = addText("electron_orbital_projection_residual", line); if (rc /= 0) return
+    end if
+
+    do k = 1, state%nOpSpecies
+      associate (op => state%opSpecies(k))
+        pRef = c_null_ptr
+        if (op%nRefCenters > 0) then
+          allocate (refC(op%nRefCenters))
+          refC = int(op%refCenters(1:op%nRefCenters), c_int32_t)
+          pRef = c_loc(refC(1))
+        end if
+        rc = openlowdin_aim_h5_doc_add_operator_species( &
+            doc, int(op%index, c_int32_t), trim(op%symbol)//c_null_char, trim(op%kind)//c_null_char, &
+            real(op%massMe, c_double), real(op%charge, c_double), real(op%spin, c_double), &
+            trim(op%statistics)//c_null_char, real(op%nParticles, c_double), trim(op%spinSector)//c_null_char, &
+            int(op%nAlpha, c_int32_t), int(op%nBeta, c_int32_t), int(op%nRefCenters, c_int32_t), pRef)
+        if (allocated(refC)) deallocate (refC)
+        if (rc /= 0) return
+      end associate
+    end do
+
+    if (state%nRefCentres > 0) then
+      allocate (refC(state%nRefCentres), refS(state%nRefCentres), refP(state%nRefCentres))
+      refC = int(state%refCentre(1:state%nRefCentres), c_int32_t)
+      refS = int(state%refSpecies(1:state%nRefCentres), c_int32_t)
+      refP = int(state%refParticle(1:state%nRefCentres), c_int32_t)
+      rc = openlowdin_aim_h5_doc_set_reference_centres(doc, int(state%nRefCentres, c_int32_t), &
+             c_loc(refC(1)), c_loc(refS(1)), c_loc(refP(1)))
+      deallocate (refC, refS, refP)
+      if (rc /= 0) return
+    end if
+
+    if (state%ledger%present) then
+      n = state%ledger%nTerms
+      allocate (names(n), values(n))
+      do k = 1, n
+        names(k) = trim(state%ledger%terms(k)%name)
+        values(k) = real(state%ledger%terms(k)%value, c_double)
+      end do
+      rc = openlowdin_aim_h5_doc_set_native_terms(doc, trim(state%ledger%stateTag)//c_null_char, &
+             trim(state%ledger%identity)//c_null_char, int(n, c_int32_t), names, values)
+      deallocate (names, values)
+      if (rc /= 0) return
+
+      n = state%ledger%nComponents
+      allocate (classes(n), speciesA(n), speciesB(n), values(n))
+      do k = 1, n
+        associate (c => state%ledger%components(k))
+          tokenA = "-"
+          tokenB = "-"
+          if (c%speciesA > 0) tokenA = state%opSpecies(c%speciesA)%symbol
+          if (c%speciesB > 0) tokenB = state%opSpecies(c%speciesB)%symbol
+          classes(k) = trim(c%class)
+          speciesA(k) = trim(tokenA)
+          speciesB(k) = trim(tokenB)
+          values(k) = real(c%value, c_double)
+        end associate
+      end do
+      rc = openlowdin_aim_h5_doc_set_energy_components(doc, trim(state%ledger%stateTag)//c_null_char, &
+             "total = sum of all entries; species are symbols of the operator table, - when unused"//c_null_char, &
+             int(n, c_int32_t), classes, speciesA, speciesB, values)
+      deallocate (classes, speciesA, speciesB, values)
+    end if
+
+  contains
+
+    integer(c_int32_t) function addText(key, value) result(r)
+      character(*), intent(in) :: key, value
+      r = openlowdin_aim_h5_doc_add_operator_text(doc, trim(key)//c_null_char, trim(value)//c_null_char)
+    end function addText
+
+  end function AimH5Exporter_addOperatorRecord
 
   subroutine AimH5Exporter_exportDefault(outPath)
     implicit none
@@ -558,7 +726,12 @@ contains
     call AimStateBuilder_getExportPrefix(basePrefix)
     outPath = trim(basePrefix)//".in.aimh5"
     call AimStateBuilder_build(state)
-    call AimH5Exporter_writeFile(state, trim(outPath), rc)
+    if (state%refused) then
+      call AimStateBuilder_reportRefusal(state, ".", trim(basePrefix))
+      outPath = ""
+    else
+      call AimH5Exporter_writeFile(state, trim(outPath), rc)
+    end if
     call AimStateBuilder_destroy(state)
   end subroutine AimH5Exporter_exportDefault
 
@@ -577,6 +750,11 @@ contains
     h5Path = trim(adjustl(exportDir))//"/"//trim(basePrefix)//".in.aimh5"
 
     call AimStateBuilder_build(state)
+    if (state%refused) then
+      call AimStateBuilder_reportRefusal(state, trim(adjustl(exportDir)), trim(basePrefix))
+      call AimStateBuilder_destroy(state)
+      return
+    end if
     call AimH5Exporter_writeFile(state, trim(h5Path), rc)
     call AimStateBuilder_destroy(state)
     if (rc == 0) then

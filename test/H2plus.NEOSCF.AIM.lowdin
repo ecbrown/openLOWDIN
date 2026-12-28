@@ -1,0 +1,17 @@
+% Copyright (C) 2026 Eric C. Brown
+% AIM export of NEO-UHF H2+ (R = 2 bohr): one electron, two distinguishable quantum protons
+% (PROT-SP-ISO), no classical charges. Native energy -0.5128132501082658.
+GEOMETRY
+e-(H)  CC-PVDZ  0.000000000000 0.000000000000 -0.529177210903 addParticles=-1 multiplicity=2
+e-(H)  CC-PVDZ  0.000000000000 0.000000000000  0.529177210903
+H-A_1  PROT-SP-ISO 0.000000000000 0.000000000000 -0.529177210903 m=1836.1526734300
+H-B_1  PROT-SP-ISO 0.000000000000 0.000000000000  0.529177210903 m=1836.1526734300
+END GEOMETRY
+TASKS
+method = "UHF"
+END TASKS
+CONTROL
+readCoefficients=F
+totalEnergyTolerance=1E-12
+integralThreshold=1E-14
+END CONTROL

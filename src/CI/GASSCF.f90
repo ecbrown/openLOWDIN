@@ -110,6 +110,7 @@ contains
     type(GASInterData), allocatable :: inter(:, :)
     real(8), allocatable :: weights(:), evals(:), Hmat(:, :), ciVecs(:, :)
     real(8), allocatable :: work(:)
+    real(8), allocatable :: termOne(:, :, :), termPair(:, :, :), termResidual(:)
     type(GASOrbitalHistory) :: history
     real(8) :: predicted
     logical :: accepted, restoreAccepted
@@ -235,7 +236,12 @@ contains
     end do
 
     call gasscf_compute_virial(nSp, sp, eSA, totalKinetic, totalPotential, virial)
-    call gasscf_save_outputs(nSp, sp, inter, nRoots, targetRoot, weights, evals, eSA, virial, converged, iter)
+    allocate (termOne(nSp, 3, nRoots), termPair(nSp, nSp, nRoots), termResidual(nRoots))
+    call gasscf_root_energy_terms(nSp, sp, inter, vnn, nRoots, evals, termOne, termPair, termResidual)
+    write (*, "(A,ES12.4)") "  Largest residual of the root-energy decomposition (hartree): ", maxval(abs(termResidual))
+    call gasscf_save_outputs(nSp, sp, inter, nRoots, targetRoot, weights, evals, eSA, virial, converged, iter, &
+                             vnn, termOne, termPair, termResidual)
+    deallocate (termOne, termPair, termResidual)
 
     deallocate (Hmat, ciVecs, evals, work, weights)
     if (allocated(prodIdx)) deallocate (prodIdx)
@@ -1612,13 +1618,160 @@ contains
   !!---------------------------------------------------------------------------
   !! Persist updated MOs, natural orbitals, Matrices.ci, and lowdin.gasscf
   !!---------------------------------------------------------------------------
-  subroutine gasscf_save_outputs(nSp, sp, inter, nRoots, targetRoot, weights, evals, eSA, virial, converged, nIter)
+  !!---------------------------------------------------------------------------
+  !! Full-space 2-RDM elements of one root (closed core reconstructed around the active tensor)
+  !!---------------------------------------------------------------------------
+  real(8) function gasscf_root_rdm2_ss(spS, gam, act, p, r, u, v) result(val)
+    implicit none
+    type(GASSpeciesData), intent(in) :: spS
+    real(8), intent(in) :: gam(:, :), act(:, :, :, :)
+    integer, intent(in) :: p, r, u, v
+    integer :: nc
+    real(8) :: pf
+
+    val = 0.0_8
+    nc = spS%nCore
+    if (p > nc + spS%nAct .or. r > nc + spS%nAct .or. u > nc + spS%nAct .or. v > nc + spS%nAct) return
+    pf = merge(1.0_8, -1.0_8, spS%isBoson)
+
+    if (p <= nc .and. r <= nc .and. u <= nc .and. v <= nc) then
+      if (p == r .and. p == u .and. p == v) return
+      if (p == r .and. u == v) val = val + 1.0_8
+      if (p == v .and. u == r) val = val + pf
+    else if (p <= nc .and. r <= nc .and. u > nc .and. v > nc) then
+      if (p == r) val = gam(u, v)
+    else if (u <= nc .and. v <= nc .and. p > nc .and. r > nc) then
+      if (u == v) val = gam(p, r)
+    else if (p <= nc .and. v <= nc .and. r > nc .and. u > nc) then
+      if (p == v) val = pf*gam(u, r)
+    else if (r <= nc .and. u <= nc .and. p > nc .and. v > nc) then
+      if (r == u) val = pf*gam(p, v)
+    else if (p > nc .and. r > nc .and. u > nc .and. v > nc) then
+      val = act(p - nc, r - nc, u - nc, v - nc)
+    end if
+  end function gasscf_root_rdm2_ss
+
+  real(8) function gasscf_root_rdm2_st(spS, spT, gamS, gamT, act, p, r, u, v) result(val)
+    implicit none
+    type(GASSpeciesData), intent(in) :: spS, spT
+    real(8), intent(in) :: gamS(:, :), gamT(:, :), act(:, :, :, :)
+    integer, intent(in) :: p, r, u, v
+    integer :: ncs, nct
+
+    val = 0.0_8
+    ncs = spS%nCore
+    nct = spT%nCore
+    if (p > ncs + spS%nAct .or. r > ncs + spS%nAct) return
+    if (u > nct + spT%nAct .or. v > nct + spT%nAct) return
+
+    if (p <= ncs .and. r <= ncs .and. u <= nct .and. v <= nct) then
+      if (p == r .and. u == v) val = 1.0_8
+    else if (p <= ncs .and. r <= ncs .and. u > nct .and. v > nct) then
+      if (p == r) val = gamT(u, v)
+    else if (u <= nct .and. v <= nct .and. p > ncs .and. r > ncs) then
+      if (u == v) val = gamS(p, r)
+    else if (p > ncs .and. r > ncs .and. u > nct .and. v > nct) then
+      val = act(p - ncs, r - ncs, u - nct, v - nct)
+    end if
+  end function gasscf_root_rdm2_st
+
+  !!---------------------------------------------------------------------------
+  !! Decomposition of every root energy into the terms of the AIM export manifest:
+  !!   E_root = vnn + sum_s (T_s + V_s + X_s) + sum_s E_ss + sum_{s<t} E_st
+  !! with T the kinetic, V the fixed-charge attraction and X the remaining one-body energy
+  !! (external potential and field terms) of species s, E_ss the same-species pair energy and
+  !! E_st the species-pair energy. residual = sum - root energy.
+  !!---------------------------------------------------------------------------
+  subroutine gasscf_root_energy_terms(nSp, sp, inter, vnn, nRoots, evals, oneBody, pairE, residual)
+    implicit none
+    integer, intent(in) :: nSp, nRoots
+    type(GASSpeciesData), intent(in) :: sp(nSp)
+    type(GASInterData), intent(in) :: inter(nSp, nSp)
+    real(8), intent(in) :: vnn, evals(nRoots)
+    real(8), intent(out) :: oneBody(nSp, 3, nRoots), pairE(nSp, nSp, nRoots), residual(nRoots)
+
+    integer :: s, t, root, nO, wfnUnit, p, q, u, v, nOccS, nOccT
+    character(50) :: arguments(2)
+    type(Matrix) :: kinMat, attMat
+    real(8), allocatable :: kinMO(:, :, :), attMO(:, :, :)
+    real(8) :: acc, tot
+
+    oneBody = 0.0_8
+    pairE = 0.0_8
+    residual = 0.0_8
+
+    wfnUnit = 20
+    open (unit=wfnUnit, file="lowdin.wfn", status="old", form="unformatted")
+    do s = 1, nSp
+      nO = sp(s)%nOrb
+      if (.not. allocated(kinMO)) allocate (kinMO(maxval(sp(:)%nOrb), maxval(sp(:)%nOrb), nSp), &
+                                            attMO(maxval(sp(:)%nOrb), maxval(sp(:)%nOrb), nSp))
+      arguments(2) = sp(s)%name
+      arguments(1) = "KINETIC"
+      kinMat = Matrix_getFromFile(unit=wfnUnit, rows=int(nO, 8), columns=int(nO, 8), binary=.true., arguments=arguments)
+      kinMO(1:nO, 1:nO, s) = matmul(transpose(sp(s)%C), matmul(kinMat%values, sp(s)%C))
+      call Matrix_destructor(kinMat)
+      arguments(1) = "ATTRACTION"
+      attMat = Matrix_getFromFile(unit=wfnUnit, rows=int(nO, 8), columns=int(nO, 8), binary=.true., arguments=arguments)
+      attMO(1:nO, 1:nO, s) = matmul(transpose(sp(s)%C), matmul(attMat%values, sp(s)%C))
+      call Matrix_destructor(attMat)
+    end do
+    close (wfnUnit)
+
+    do root = 1, nRoots
+      do s = 1, nSp
+        nO = sp(s)%nOrb
+        nOccS = sp(s)%nCore + sp(s)%nAct
+        oneBody(s, 1, root) = sum(kinMO(1:nO, 1:nO, s)*sp(s)%rdm1State(:, :, root))
+        oneBody(s, 2, root) = sum(attMO(1:nO, 1:nO, s)*sp(s)%rdm1State(:, :, root))
+        oneBody(s, 3, root) = sum(sp(s)%hMO*sp(s)%rdm1State(:, :, root)) - oneBody(s, 1, root) - oneBody(s, 2, root)
+
+        acc = 0.0_8
+        do u = 1, nOccS
+          do v = 1, nOccS
+            do q = 1, nOccS
+              do p = 1, nOccS
+                acc = acc + sp(s)%g4(p, q, u, v)* &
+                      gasscf_root_rdm2_ss(sp(s), sp(s)%rdm1State(:, :, root), sp(s)%rdm2ActState(:, :, :, :, root), p, q, u, v)
+              end do
+            end do
+          end do
+        end do
+        pairE(s, s, root) = 0.5_8*acc
+
+        do t = s + 1, nSp
+          nOccT = sp(t)%nCore + sp(t)%nAct
+          acc = 0.0_8
+          do v = 1, nOccT
+            do u = 1, nOccT
+              do q = 1, nOccS
+                do p = 1, nOccS
+                  acc = acc + inter(s, t)%g4(p, q, u, v)* &
+                        gasscf_root_rdm2_st(sp(s), sp(t), sp(s)%rdm1State(:, :, root), sp(t)%rdm1State(:, :, root), &
+                                            inter(s, t)%rdm2ActState(:, :, :, :, root), p, q, u, v)
+                end do
+              end do
+            end do
+          end do
+          pairE(s, t, root) = acc
+        end do
+      end do
+
+      tot = vnn + sum(oneBody(:, :, root)) + sum(pairE(:, :, root))
+      residual(root) = tot - evals(root)
+    end do
+    deallocate (kinMO, attMO)
+  end subroutine gasscf_root_energy_terms
+
+  subroutine gasscf_save_outputs(nSp, sp, inter, nRoots, targetRoot, weights, evals, eSA, virial, converged, nIter, &
+                                 vnn, termOne, termPair, termResidual)
     implicit none
     integer, intent(in) :: nSp, nRoots, targetRoot, nIter
     type(GASSpeciesData), intent(in) :: sp(nSp)
     type(GASInterData), intent(in) :: inter(nSp, nSp)
     real(8), intent(in) :: weights(nRoots), evals(nRoots), eSA, virial
     logical, intent(in) :: converged
+    real(8), intent(in) :: vnn, termOne(nSp, 3, nRoots), termPair(nSp, nSp, nRoots), termResidual(nRoots)
 
     integer :: s, t, root, nO, ciUnit, gasUnit, i, j, wfnUnit
     character(100) :: ciFile
@@ -1713,6 +1866,15 @@ contains
         end if
       end do
     end do
+    !! Versioned appendix: decomposition of every root energy (classical repulsion, then per species the
+    !! kinetic, fixed-charge attraction and remaining one-body energies, then the pair energies:
+    !! (s,s) same species, (s,t) s<t mixed) and the residual of their sum against the root energy.
+    write (gasUnit) "AIMTERM1"
+    write (gasUnit) 1
+    write (gasUnit) vnn
+    write (gasUnit) termOne(:, :, 1:nRoots)
+    write (gasUnit) termPair(:, :, 1:nRoots)
+    write (gasUnit) termResidual(1:nRoots)
     close (gasUnit)
   end subroutine gasscf_save_outputs
 

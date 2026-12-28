@@ -26,3 +26,4 @@ find . -name "*.coords" -exec rm -f {} \;
 find . -name "*.states" -exec rm -f {} \;
 find . -name "out.log" -exec rm -f {} \;
 find . -name "time.log" -exec rm -f {} \;
+find . -maxdepth 1 -name "*.aimexport" -type d -exec rm -rf {} +

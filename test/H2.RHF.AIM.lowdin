@@ -1,0 +1,15 @@
+% Copyright (C) 2026 Eric C. Brown
+% Smoke deck: clamped-nuclei closed-shell RHF H2 (6-31G); small enough for a full AIM BIE run.
+GEOMETRY
+	e-(H)   6-31G     0.000000  0.000000  -0.370000
+	e-(H)   6-31G     0.000000  0.000000   0.370000
+	H       dirac     0.000000  0.000000  -0.370000
+	H       dirac     0.000000  0.000000   0.370000
+END GEOMETRY
+TASKS
+	method = "RHF"
+END TASKS
+CONTROL
+	readCoefficients = F
+	totalEnergyTolerance = 1E-12
+END CONTROL

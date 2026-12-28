@@ -228,6 +228,13 @@ contains
     if (present(statusOut)) statusOut = int(rc)
     if (rc == 0_c_int32_t) then
       write (*, "(A,I0,A,F12.6)") " [AIM-DIRECT] Integrated MC basins: ", int(nBasins), " sum_Gamma_N=", sumGN
+    else if (rc == 6_c_int32_t .or. rc == -6_c_int32_t) then
+      !! AIM_ERR_CONVERGE: the integration ran but not every basin converged; the JSON says which
+      write (*, "(A,I0,A,A)") " [AIM-DIRECT] Integration ended with an unconverged basin (rc=", int(rc), &
+        "), see ", trim(jsonPath)
+    else
+      write (*, "(A,I0,A,A)") " [AIM-DIRECT] FAILED rc=", int(rc), "; status written to ", trim(jsonPath)
+      write (0, "(A,I0)") "AIM-DIRECT failed, rc=", int(rc)
     end if
   end subroutine AimDirectBridge_run
 
@@ -253,6 +260,15 @@ contains
     end if
 
     call AimStateBuilder_build(state)
+    if (state%refused) then
+      if (dirLen > 0) then
+        call AimStateBuilder_reportRefusal(state, trim(adjustl(exportDir)), trim(basePrefix))
+      else
+        call AimStateBuilder_reportRefusal(state, ".", trim(basePrefix))
+      end if
+      call AimStateBuilder_destroy(state)
+      return
+    end if
     call AimDirectBridge_run(state, trim(jsonPath), rc)
     call AimStateBuilder_destroy(state)
   end subroutine AimDirectBridge_autoRunFromEnv

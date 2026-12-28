@@ -1,4 +1,5 @@
 /* Copyright (C) 2026 Eric Brown */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +67,24 @@ static int ol_mul_size(size_t a, size_t b, size_t *out)
     *out = a * b;
     return 1;
 }
+
+#ifdef OPENLOWDIN_ENABLE_AIM_DIRECT
+/* JSON has no NaN or infinity: a value AIM could not evaluate is written as null */
+static void ol_json_number(FILE *fp, double value)
+{
+    if (isfinite(value)) fprintf(fp, "%.15g", value);
+    else fputs("null", fp);
+}
+
+static void ol_json_failure(const char *path, int32_t status, const char *where)
+{
+    if (!path || !*path) return;
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fprintf(fp, "{\n  \"status\": %d,\n  \"failed_at\": \"%s\"\n}\n", (int)status, where);
+    fclose(fp);
+}
+#endif
 
 int32_t openlowdin_aim_direct_is_enabled(void)
 {
@@ -321,7 +340,10 @@ int32_t openlowdin_aim_direct_integrate(
     if (omp_threads > 0) n_threads = (int32_t)omp_threads;
 #endif
     aim_ctx *actx = aim_ctx_create(AIM_EXEC_OPENMP, n_threads);
-    if (!actx) return -2;
+    if (!actx) {
+        ol_json_failure(out_json_path, -2, "aim_ctx_create");
+        return -2;
+    }
 
     int32_t st = AIM_OK;
     aim_wfn *wfn = NULL;
@@ -329,6 +351,7 @@ int32_t openlowdin_aim_direct_integrate(
     if (!mc || st != AIM_OK) {
         if (mc) aim_mc_state_destroy(mc);
         aim_ctx_destroy(actx);
+        ol_json_failure(out_json_path, (st != AIM_OK) ? st : -3, "aim_mc_state_create");
         return (st != AIM_OK) ? st : -3;
     }
 
@@ -343,6 +366,7 @@ int32_t openlowdin_aim_direct_integrate(
         if (!wfn || st != AIM_OK) {
             aim_mc_state_destroy(mc);
             aim_ctx_destroy(actx);
+            ol_json_failure(out_json_path, (st != AIM_OK) ? st : -4, "aim_wfn_create_raw_prims");
             return (st != AIM_OK) ? st : -4;
         }
         if (dctx->has_e_active_2rdm) {
@@ -353,6 +377,7 @@ int32_t openlowdin_aim_direct_integrate(
                 aim_mc_state_destroy(mc);
                 aim_wfn_destroy(wfn);
                 aim_ctx_destroy(actx);
+                ol_json_failure(out_json_path, st, "aim_wfn_set_active_2rdm");
                 return st;
             }
         }
@@ -361,6 +386,7 @@ int32_t openlowdin_aim_direct_integrate(
             aim_mc_state_destroy(mc);
             aim_wfn_destroy(wfn);
             aim_ctx_destroy(actx);
+            ol_json_failure(out_json_path, st, "aim_mc_state_attach_electrons_wfn");
             return st;
         }
     }
@@ -376,6 +402,7 @@ int32_t openlowdin_aim_direct_integrate(
             aim_mc_state_destroy(mc);
             if (wfn) aim_wfn_destroy(wfn);
             aim_ctx_destroy(actx);
+            ol_json_failure(out_json_path, st, "aim_mc_state_add_species_gto");
             return st;
         }
         if (sp->has_ea_2rdm && sp->gamma_ea) {
@@ -385,6 +412,7 @@ int32_t openlowdin_aim_direct_integrate(
                 aim_mc_state_destroy(mc);
                 if (wfn) aim_wfn_destroy(wfn);
                 aim_ctx_destroy(actx);
+                ol_json_failure(out_json_path, st, "aim_mc_state_set_species_ea_2rdm");
                 return st;
             }
         }
@@ -412,28 +440,60 @@ int32_t openlowdin_aim_direct_integrate(
                 fprintf(fp,
                         "{\n"
                         "  \"status\": %d,\n"
+                        "  \"status_text\": \"%s\",\n"
+                        "  \"selector_tier\": %d,\n"
                         "  \"n_basins\": %d,\n"
+                        "  \"n_unconverged_basins\": %d,\n"
                         "  \"n_species\": %d,\n"
-                        "  \"n_sample_points\": %d,\n"
-                        "  \"sum_Gamma_N\": %.15g,\n"
-                        "  \"ref_Gamma_N\": %.15g,\n"
-                        "  \"closure_residual_Gamma_N\": %.15g,\n"
-                        "  \"sum_L_mc\": %.15g,\n"
-                        "  \"basins\": [\n",
-                        (int)st, (int)rep.n_basins, (int)rep.n_species, (int)rep.n_sample_points,
-                        rep.sum_Gamma_N, rep.ref_Gamma_N, rep.closure_residual_Gamma_N,
-                        rep.sum_L_mc);
+                        "  \"n_sample_points\": %d,\n",
+                        (int)st, st == AIM_OK ? "ok" : "converge", (int)rep.selector_tier, (int)rep.n_basins,
+                        (int)rep.n_unconverged_basins, (int)rep.n_species, (int)rep.n_sample_points);
+                fputs("  \"sum_Gamma_N\": ", fp); ol_json_number(fp, rep.sum_Gamma_N);
+                fputs(",\n  \"ref_Gamma_N\": ", fp); ol_json_number(fp, rep.ref_Gamma_N);
+                fputs(",\n  \"closure_residual_Gamma_N\": ", fp); ol_json_number(fp, rep.closure_residual_Gamma_N);
+                fputs(",\n  \"sum_L_mc\": ", fp); ol_json_number(fp, rep.sum_L_mc);
+                fputs(",\n  \"species\": [\n", fp);
+                for (int32_t k = 0; k < rep.n_species && k < AIM_MC_MAX_SPECIES; ++k) {
+                    fprintf(fp, "    {\"symbol\": \"%s\", \"sum_N\": ",
+                            (k < dctx->n_species) ? dctx->species[k].symbol : "");
+                    ol_json_number(fp, rep.sum_N_species[k]);
+                    fputs(", \"ref_N\": ", fp); ol_json_number(fp, rep.ref_N_species[k]);
+                    fputs(", \"sum_L\": ", fp); ol_json_number(fp, rep.sum_L_species[k]);
+                    fprintf(fp, "}%s\n", (k + 1 < rep.n_species) ? "," : "");
+                }
+                fputs("  ],\n  \"basins\": [\n", fp);
                 for (int32_t b = 0; b < rep.n_basins; ++b) {
                     const aim_mc_basin_result *br = &basins[b];
-                    fprintf(fp,
-                            "    {\"basin\": %d, \"atom_index\": %d, \"Gamma_N\": %.15g, \"L_mc\": %.15g, \"volume\": %.15g}%s\n",
-                            (int)b, (int)br->atom_index, br->Gamma_N, br->L_mc, br->volume,
-                            (b + 1 < rep.n_basins) ? "," : "");
+                    fprintf(fp, "    {\"basin\": %d, \"atom_index\": %d, \"attractor_index\": %d, \"converged\": %d, "
+                                "\"selector_tier\": %d, \"attractor_xyz\": [%.15g, %.15g, %.15g],\n"
+                                "     \"Gamma_N\": ",
+                            (int)b, (int)br->atom_index, (int)br->attractor_index, (int)br->converged,
+                            (int)br->selector_tier, br->attractor_xyz[0], br->attractor_xyz[1], br->attractor_xyz[2]);
+                    ol_json_number(fp, br->Gamma_N);
+                    fputs(", \"volume\": ", fp); ol_json_number(fp, br->volume);
+                    fputs(", \"G_mc\": ", fp); ol_json_number(fp, br->G_mc);
+                    fputs(", \"K_mc\": ", fp); ol_json_number(fp, br->K_mc);
+                    fputs(", \"L_mc\": ", fp); ol_json_number(fp, br->L_mc);
+                    fputs(", \"component_sum_N_diff\": ", fp); ol_json_number(fp, br->component_sum_N_diff);
+                    fputs(",\n     \"species\": [", fp);
+                    for (int32_t k = 0; k < br->n_species && k < AIM_MC_MAX_SPECIES; ++k) {
+                        const aim_mc_species_basin *sb = &br->species[k];
+                        fprintf(fp, "%s{\"symbol\": \"%s\", \"N_s\": ", k ? ", " : "", sb->symbol);
+                        ol_json_number(fp, sb->N_s);
+                        fputs(", \"Gamma_N_s\": ", fp); ol_json_number(fp, sb->Gamma_N_s);
+                        fputs(", \"G_s\": ", fp); ol_json_number(fp, sb->G_s);
+                        fputs(", \"K_s\": ", fp); ol_json_number(fp, sb->K_s);
+                        fputs(", \"L_s\": ", fp); ol_json_number(fp, sb->L_s);
+                        fputs("}", fp);
+                    }
+                    fprintf(fp, "]}%s\n", (b + 1 < rep.n_basins) ? "," : "");
                 }
-                fprintf(fp, "  ]\n}\n");
+                fputs("  ]\n}\n", fp);
                 fclose(fp);
             }
         }
+    } else {
+        ol_json_failure(out_json_path, st, "aim_mc_integrate_basins");
     }
 
     free(basins);

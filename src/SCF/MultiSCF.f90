@@ -75,6 +75,10 @@ module MultiSCF_
     !! Global Density Standard Deviation
     real(8) :: totalDensityMatrixStandardDeviation
 
+    !! True when the global SCF stopped because its convergence criterion was met
+    !! (and not because the iteration limit was reached)
+    logical :: scfConverged
+
     !! Cosmo
     real(8) :: cosmo3Energy
 
@@ -191,6 +195,7 @@ contains
     this%totalEnergy = 0.0_8
     this%cosmo3Energy = 0.0_8
     this%totalCouplingEnergy = 0.0_8
+    this%scfConverged = .false.
 
     !!Print information - only if the method requires few (one) SCF
     this%printSCFiterations = .true.
@@ -774,6 +779,7 @@ contains
     deltaEnergy = 1.0E16_8
     this%totalDensityMatrixStandardDeviation = 1.0E16_8
     GLOBAL_SCF_CONTINUE = .true.
+    this%scfConverged = .false.
 
     do while (GLOBAL_SCF_CONTINUE)
 
@@ -811,12 +817,14 @@ contains
           this%totalDensityMatrixStandardDeviation .lt. CONTROL_instance%TOTAL_DENSITY_MATRIX_TOLERANCE) then
         write (convergenceMessage, "(A,I8,A)") "Total density converged after", MultiSCF_getNumberOfIterations(this), " global iterations"
         GLOBAL_SCF_CONTINUE = .false.
+        this%scfConverged = .true.
       end if
 
       if (trim(CONTROL_instance%SCF_CONVERGENCE_CRITERIUM) .eq. "ENERGY" .and. &
           abs(deltaEnergy) .lt. CONTROL_instance%TOTAL_ENERGY_TOLERANCE) then
         write (convergenceMessage, "(A,I8,A)") "Total energy converged after", MultiSCF_getNumberOfIterations(this), " global iterations"
         GLOBAL_SCF_CONTINUE = .false.
+        this%scfConverged = .true.
       end if
 
       if (trim(CONTROL_instance%SCF_CONVERGENCE_CRITERIUM) .eq. "BOTH" .and. &
@@ -824,6 +832,7 @@ contains
           this%totalDensityMatrixStandardDeviation .lt. CONTROL_instance%TOTAL_DENSITY_MATRIX_TOLERANCE) then
         write (convergenceMessage, "(A,I8,A)") "Total energy and density converged after", MultiSCF_getNumberOfIterations(this), " global iterations"
         GLOBAL_SCF_CONTINUE = .false.
+        this%scfConverged = .true.
       end if
 
     end do
@@ -1345,6 +1354,7 @@ contains
     integer :: speciesID
     character(50) :: wfnFile, vecFile, densFile
     character(30) :: labels(2)
+    type(Vector) :: energyComponents
 
     character(50) :: integralsFile
     integer :: integralsUnit
@@ -1416,6 +1426,24 @@ contains
       labels(1) = "TRANSFORMATION"
       call Matrix_writeToFile(wfObjects(speciesID)%transformationMatrix, unit=wfnUnit, binary=.true., arguments=labels)
 
+      !! Energy components of this species, as printed in MultiSCF_showResults:
+      !!   (1) kinetic, (2) interaction with the fixed charges, (3) external potential,
+      !!   (4) HF exchange, (5) COSMO, (6:5+n) Hartree with species 1..n (same species: J_ss),
+      !!   (6+n:5+2n) exchange-correlation with species 1..n (same species: E_xc(s,s)).
+      call Vector_constructor(energyComponents, int(5 + 2*numberOfSpecies, 8))
+      energyComponents%values(1) = wfObjects(speciesID)%kineticEnergy
+      energyComponents%values(2) = wfObjects(speciesID)%puntualInteractionEnergy
+      energyComponents%values(3) = wfObjects(speciesID)%externalPotentialEnergy
+      energyComponents%values(4) = wfObjects(speciesID)%exchangeHFEnergy
+      energyComponents%values(5) = 0.0_8
+      if (CONTROL_instance%COSMO) energyComponents%values(5) = wfObjects(speciesID)%cosmoEnergy
+      energyComponents%values(6:5 + numberOfSpecies) = wfObjects(speciesID)%hartreeEnergy(1:numberOfSpecies)
+      energyComponents%values(6 + numberOfSpecies:5 + 2*numberOfSpecies) = &
+        wfObjects(speciesID)%exchangeCorrelationEnergy(1:numberOfSpecies)
+      labels(1) = "ENERGY-COMPONENTS"
+      call Vector_writeToFile(energyComponents, unit=wfnUnit, binary=.true., arguments=labels)
+      call Vector_destructor(energyComponents)
+
       if (CONTROL_instance%COSMO) then
         labels(1) = "COSMO1"
         call Matrix_writeToFile(wfObjects(speciesID)%cosmo1, unit=wfnUnit, binary=.true., arguments=labels)
@@ -1474,6 +1502,9 @@ contains
     call Vector_writeToFile(unit=wfnUnit, binary=.true., value=this%totalCouplingEnergy, arguments=["COUPLINGENERGY"])
 
     call Vector_writeToFile(unit=wfnUnit, binary=.true., value=MolecularSystem_getPointChargesEnergy(this%molSys), arguments=["PUNTUALINTERACTIONENERGY"])
+
+    !! 1 when the global SCF stopped on its convergence criterion, 0 when it stopped at the iteration limit
+    call Vector_writeToFile(unit=wfnUnit, binary=.true., value=merge(1.0_8, 0.0_8, this%scfConverged), arguments=["SCFCONVERGED"])
 
     call Vector_writeToFile(unit=wfnUnit, binary=.true., value=-(this%totalPotentialEnergy/this%totalKineticEnergy), arguments=["VIRIAL"])
 

@@ -1,0 +1,34 @@
+% Copyright (C) 2026 Eric C. Brown
+% AIM export of a clamped-nuclei GASSCF root: H2, CAS(2,2) in a 6-31G basis, electrons only,
+% the nuclei are fixed point charges (dirac). The export must carry one orthonormal spatial
+% orbital set, the spin-summed 2-RDM and an exact energy decomposition of the root.
+SYSTEM_DESCRIPTION='H2 CAS(2,2) clamped nuclei, AIM export test'
+
+GEOMETRY
+	e-(H)   6-31G     0.000000  0.000000  -0.370000
+	e-(H)   6-31G     0.000000  0.000000   0.370000
+	H       dirac     0.000000  0.000000  -0.370000
+	H       dirac     0.000000  0.000000   0.370000
+END GEOMETRY
+
+TASKS
+	method = "APMO-SA-GASSCF"
+	cosmo = T
+END TASKS
+
+CONTROL
+	readCoefficients = F
+	totalEnergyTolerance = 1E-12
+	integralThreshold = 1E-14
+	integralsTransformationMethod = "C"
+	CIdiagonalizationMethod = "DSYEV"
+	GASSCFMaxIterations = 64
+	GASSCFNumberOfRoots = 1
+	GASSCFTargetState = 1
+	GASSCFStateWeights = 1.0
+END CONTROL
+
+INPUT_GAS
+	species="E-ALPHA" ngas=1 frozenCore=0 gasOrb=2 minOcc=1 maxOcc=1
+	species="E-BETA"  ngas=1 frozenCore=0 gasOrb=2 minOcc=1 maxOcc=1
+END INPUT_GAS

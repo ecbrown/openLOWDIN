@@ -28,7 +28,7 @@ cp fchk/*fchk .
 #for testfile in `ls H2O*.py`; do
 for testfile in `ls *.py`; do
 
-    if [ "$testfile" = "lowdinTestFunctions.py" ]; then
+    if [ "$testfile" = "lowdinTestFunctions.py" ] || [ "$testfile" = "aimExportFunctions.py" ]; then
        continue
     fi
 

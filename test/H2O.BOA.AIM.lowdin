@@ -1,0 +1,21 @@
+% Copyright (C) 2026 Eric C. Brown
+% AIM export of clamped-nuclei closed-shell RHF water (same deck as H2O.BOA).
+SYSTEM_DESCRIPTION='H2O RHF clamped nuclei, AIM export test'
+
+GEOMETRY
+	e-[O]   6-311G     0.000000	0.000000	0.111053
+	e-[H]   6-311G     0.000000	0.757759	-0.444211
+	e-[H]   6-311G     0.000000	-0.757759	-0.444211
+	O        dirac     0.000000	0.000000	0.111053
+	H_1      dirac     0.000000	0.757759	-0.444211
+	H_1      dirac     0.000000	-0.757759	-0.444211
+END GEOMETRY
+
+TASKS
+	method = "RHF"
+END TASKS
+
+CONTROL
+readCoefficients=F
+schwarzInequality=true
+END CONTROL
