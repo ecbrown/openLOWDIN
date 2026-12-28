@@ -103,6 +103,13 @@ contains
 
   subroutine Output_autoExportAIM()
     implicit none
+    integer :: dirLen, directLen
+
+    !! Without an AIM export or analysis request there is nothing to read back.
+    call get_environment_variable("OPENLOWDIN_AIM_EXPORT_DIR", length=dirLen)
+    call get_environment_variable("OPENLOWDIN_AIM_DIRECT", length=directLen)
+    if (dirLen <= 0 .and. directLen <= 0) return
+
     call MolecularSystem_loadFromFile("LOWDIN.DAT")
     call MolecularSystem_loadFromFile("LOWDIN.SYS")
     call AimWfxExporter_autoExportFromEnv()
