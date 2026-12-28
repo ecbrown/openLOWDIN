@@ -698,9 +698,14 @@ contains
       call Exception_stopError("lowdin.wfn not found for AIM export", "AimStateBuilder_build")
     end if
 
+    !! A checkpoint left behind by an earlier run in this directory is not this run's state:
+    !! one is read only when this run asks for the method that writes it.
     ciFile = trim(CONTROL_instance%INPUT_FILE)//"Matrices.ci"
     inquire (file=trim(ciFile), exist=hasCI)
+    hasCI = hasCI .and. trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) /= "NONE"
     inquire (file="lowdin.gasscf", exist=hasGasscf)
+    hasGasscf = hasGasscf .and. (trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "SA-GASSCF" .or. &
+                                 trim(CONTROL_instance%CONFIGURATION_INTERACTION_LEVEL) == "GASSCF")
 
     if (hasGasscf) then
       state%model = "APMO-SA-GASSCF"
