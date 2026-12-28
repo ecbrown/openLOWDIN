@@ -37,7 +37,8 @@ def readValues(values, name):
         0.0, check.get("exported_orbitals", aim.BIG) - check.get("alpha_orbitals", 0.0) - check.get("beta_orbitals", 0.0))
 
 
-REFERENCE = 0.0
+# UHF/STO-3G of this geometry from PySCF, independent of openLOWDIN (-74.362669194767, <S2> 0.753262)
+REFERENCE = -74.362669194767
 
 if __name__ == "__main__":
     testName = sys.argv[0][:-3]
