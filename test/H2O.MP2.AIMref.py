@@ -9,7 +9,8 @@ import aimExportFunctions as aim
 
 
 def references():
-    refs = {"SCF energy": [-74.9659011, 1E-6],
+    # RHF/STO-3G of this geometry from PySCF, independent of openLOWDIN: -74.9583266542 (MP2 correction -0.0336565565)
+    refs = {"SCF energy": [-74.9583266542, 1E-6],
             "energy tag minus SCF energy": [0.0, 1E-9],
             "label says SCF reference": [1.0, 0.0],
             "manifest present": [1.0, 0.0]}

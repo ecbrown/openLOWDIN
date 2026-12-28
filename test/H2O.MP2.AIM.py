@@ -10,7 +10,8 @@ import aimExportFunctions as aim
 
 
 def references():
-    return {"SCF energy": [-74.9659011, 1E-6],
+    # RHF/STO-3G of this geometry from PySCF, independent of openLOWDIN: -74.9583266542 (MP2 correction -0.0336565565)
+    return {"SCF energy": [-74.9583266542, 1E-6],
             "refusal printed in the output": [1.0, 0.0],
             "refusal names the method": [1.0, 0.0],
             "refusal receipt written": [1.0, 0.0],
