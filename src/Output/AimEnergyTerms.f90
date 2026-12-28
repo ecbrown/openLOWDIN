@@ -268,7 +268,9 @@ contains
     do q = 1, nOp
       v = v + component(ledger, "EXTERNAL", q, 0)
     end do
-    call addTerm(ledger, "external_potential", v, ok)
+    !! What is left of Hcore after kinetic energy and fixed-charge attraction. Without an
+    !! external potential that is only rounding, which is not a term of the energy.
+    if (abs(v) > AIM_TERM_TOL_TERMS*scale) call addTerm(ledger, "external_potential", v, ok)
 
     v = component(ledger, "COSMO3", 0, 0)
     do q = 1, nOp

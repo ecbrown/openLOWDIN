@@ -9,7 +9,8 @@ import lowdinTestFunctions as test
 import aimExportFunctions as aim
 
 AUDITED = ("nuclear_repulsion", "one_electron", "two_electron")
-ROOT_ENERGY = 0.0
+# CASSCF(2,2)/6-31G of this geometry from PySCF, independent of openLOWDIN
+ROOT_ENERGY = -1.146234423064
 
 
 def references():
