@@ -2438,7 +2438,8 @@ contains
     end if
 
     state%externalTerms = ""
-    if (CONTROL_instance%IS_THERE_EXTERNAL_POTENTIAL) state%externalTerms = trim(state%externalTerms)//" GAUSSIAN_EXTERNAL_POTENTIAL"
+    if (CONTROL_instance%IS_THERE_EXTERNAL_POTENTIAL) &
+      state%externalTerms = trim(state%externalTerms)//" GAUSSIAN_EXTERNAL_POTENTIAL"
     if (sum(abs(CONTROL_instance%ELECTRIC_FIELD)) /= 0.0_8) then
       write (piece, '(3(ES11.3))') CONTROL_instance%ELECTRIC_FIELD
       state%externalTerms = trim(state%externalTerms)//" ELECTRIC_FIELD"//trim(piece)

@@ -816,7 +816,8 @@ contains
     integer :: s1Idx, s2Idx
 
     Hmat = 0.0_8
-    !$omp parallel do schedule(dynamic) private(a,b,s,t,totalDiff,p,q,u,v,d,p1,q1,p2,q2,r1,s1,r2,s2,diffS,pp1,qq1,pp2,qq2,phS,val,gDir,gExch,s1Idx,s2Idx)
+    !$omp parallel do schedule(dynamic) &
+    !$omp private(a,b,s,t,totalDiff,p,q,u,v,d,p1,q1,p2,q2,r1,s1,r2,s2,diffS,pp1,qq1,pp2,qq2,phS,val,gDir,gExch,s1Idx,s2Idx)
     do a = 1, nConf
       do b = a, nConf
         totalDiff = 0
@@ -890,9 +891,11 @@ contains
               d = sp(t)%stringsOcc(u, prodIdx(t, a))
               if (d == 0) cycle
               if (s1Idx < t) then
-                val = val + real(d, 8)*inter(s1Idx, t)%g4(sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + q, sp(t)%nCore + u, sp(t)%nCore + u)
+                val = val + real(d, 8)*inter(s1Idx, t)%g4(sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + q, &
+                                                          sp(t)%nCore + u, sp(t)%nCore + u)
               else
-                val = val + real(d, 8)*inter(t, s1Idx)%g4(sp(t)%nCore + u, sp(t)%nCore + u, sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + q)
+                val = val + real(d, 8)*inter(t, s1Idx)%g4(sp(t)%nCore + u, sp(t)%nCore + u, &
+                                                          sp(s1Idx)%nCore + p, sp(s1Idx)%nCore + q)
               end if
             end do
           end do
