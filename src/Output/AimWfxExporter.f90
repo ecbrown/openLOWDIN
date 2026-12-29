@@ -39,7 +39,7 @@ module AimWfxExporter_
   private
 
   !! symbols of the elements, for <Nuclear Names>
-  character(2), parameter, private :: AIM_ELEMENT_SYMBOLS(118) = [character(2) :: &
+  character(2), parameter, public :: AIM_ELEMENT_SYMBOLS(118) = [character(2) :: &
     "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", &
     "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", &
     "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", &

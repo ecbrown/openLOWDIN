@@ -84,6 +84,111 @@ static void ol_json_failure(const char *path, int32_t status, const char *where)
     fprintf(fp, "{\n  \"status\": %d,\n  \"failed_at\": \"%s\"\n}\n", (int)status, where);
     fclose(fp);
 }
+
+#define OL_NUCLEUS_RADIUS 0.3   /* bohr */
+#define OL_AIM_REFUSED (-101)   /* outside the library's status codes */
+
+static double ol_distance(const double *a, const double *b)
+{
+    return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+/* Every nucleus needs a (3,-3) maximum of the partitioned density of its own within 0.3 bohr, one to one, the
+ * nearest pair first (AIM CONVENTIONS.md, K3). A nucleus is a centre of positive charge; ghost centres and the
+ * reference centres of quantum nuclei carry none. gap_out [4 * n_atoms]: -1 in the first entry of a centre that is no
+ * nucleus or has its maximum; else the distance to the nearest maximum (-2 if there is none) and that maximum.
+ * Returns the number of nuclei without a maximum of their own, or a negative status when this cannot be decided. */
+static int32_t ol_nuclei_without_maximum(
+    aim_ctx *actx, const aim_mc_state *mc, const ol_direct_ctx *dctx, double *gap_out)
+{
+    const int32_t nat = dctx->n_atoms;
+    if (nat <= 0 || nat > (INT32_MAX - 64) / 32) return AIM_ERR_ARG;
+    aim_density_source source;
+    memset(&source, 0, sizeof(source));
+    int32_t st = aim_mc_state_as_density_source(mc, &source);
+    if (st != AIM_OK) return st;
+
+    const int32_t max_cps = (32 * nat + 64 > 256) ? (32 * nat + 64) : 256;
+    aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(*cps));
+    int32_t *owns = (int32_t *)calloc((size_t)nat, sizeof(*owns));
+    int32_t *taken = (int32_t *)calloc((size_t)max_cps, sizeof(*taken));
+    aim_cp_search_report report;
+    memset(&report, 0, sizeof(report));
+    st = (cps && owns && taken)
+             ? aim_search_critical_points_source(actx, &source, NULL, max_cps, cps, &report)
+             : AIM_ERR_NOMEM;
+    /* a Poincare-Hopf mismatch leaves a complete list; anything else does not */
+    if (st != AIM_OK && st != AIM_ERR_CONVERGE) {
+        free(cps);
+        free(owns);
+        free(taken);
+        return st;
+    }
+
+    for (;;) {
+        double best = OL_NUCLEUS_RADIUS;
+        int32_t best_a = -1, best_i = -1;
+        for (int32_t a = 0; a < nat; ++a) {
+            if (owns[a] || !(dctx->atomic_Z[a] > 0.0)) continue;
+            for (int32_t i = 0; i < report.n_written; ++i) {
+                if (taken[i] || cps[i].type != AIM_CP_ATTRACTOR) continue;
+                const double d = ol_distance(cps[i].xyz, &dctx->atom_xyz[3 * a]);
+                if (d <= best) { best = d; best_a = a; best_i = i; }
+            }
+        }
+        if (best_a < 0) break;
+        owns[best_a] = 1;
+        taken[best_i] = 1;
+    }
+
+    int32_t missing = 0;
+    for (int32_t a = 0; a < nat; ++a) {
+        double *gap = &gap_out[4 * a];
+        gap[0] = -1.0;
+        gap[1] = gap[2] = gap[3] = 0.0;
+        if (owns[a] || !(dctx->atomic_Z[a] > 0.0)) continue;
+        ++missing;
+        gap[0] = -2.0;
+        for (int32_t i = 0; i < report.n_written; ++i) {
+            if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+            const double d = ol_distance(cps[i].xyz, &dctx->atom_xyz[3 * a]);
+            if (gap[0] < 0.0 || d < gap[0]) {
+                gap[0] = d;
+                memcpy(&gap[1], cps[i].xyz, 3u * sizeof(double));
+            }
+        }
+    }
+    free(cps);
+    free(owns);
+    free(taken);
+    return missing;
+}
+
+/* The status record of a refusal: the nuclei without a maximum, and no basin. */
+static void ol_json_refusal(const char *path, const ol_direct_ctx *dctx, const double *gap)
+{
+    if (!path || !*path) return;
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fprintf(fp, "{\n  \"status\": %d,\n  \"status_text\": \"refused\",\n"
+                "  \"reason\": \"a nucleus has no density maximum of its own\",\n  \"nuclei\": [",
+            OL_AIM_REFUSED);
+    const char *sep = "\n";
+    for (int32_t a = 0; a < dctx->n_atoms; ++a) {
+        const double *g = &gap[4 * a];
+        if (g[0] == -1.0) continue;
+        fprintf(fp, "%s    {\"center\": %d, \"atomic_charge\": %.15g, \"xyz\": [%.15g, %.15g, %.15g]", sep,
+                (int)a + 1, dctx->atomic_Z[a], dctx->atom_xyz[3 * a], dctx->atom_xyz[3 * a + 1],
+                dctx->atom_xyz[3 * a + 2]);
+        if (g[0] >= 0.0)
+            fprintf(fp, ", \"nearest_maximum_distance_bohr\": %.15g, \"nearest_maximum_xyz\": [%.15g, %.15g, %.15g]",
+                    g[0], g[1], g[2], g[3]);
+        fputs("}", fp);
+        sep = ",\n";
+    }
+    fputs("\n  ]\n}\n", fp);
+    fclose(fp);
+}
 #endif
 
 int32_t openlowdin_aim_direct_is_enabled(void)
@@ -320,8 +425,10 @@ void openlowdin_aim_direct_ctx_destroy(void *ctx_ptr)
     free(ctx);
 }
 
+/* nucleus_gap_out [4 * n_atoms]: filled when the return value is -101 (see ol_nuclei_without_maximum) */
 int32_t openlowdin_aim_direct_integrate(
-    void *ctx_ptr, const char *out_json_path, int32_t *n_basins_out, double *sum_gamma_n_out)
+    void *ctx_ptr, const char *out_json_path, int32_t *n_basins_out, double *sum_gamma_n_out,
+    double *nucleus_gap_out)
 {
     if (n_basins_out) *n_basins_out = 0;
     if (sum_gamma_n_out) *sum_gamma_n_out = 0.0;
@@ -329,6 +436,7 @@ int32_t openlowdin_aim_direct_integrate(
 #ifndef OPENLOWDIN_ENABLE_AIM_DIRECT
     (void)ctx_ptr;
     (void)out_json_path;
+    (void)nucleus_gap_out;
     return -1;
 #else
     const ol_direct_ctx *dctx = (const ol_direct_ctx *)ctx_ptr;
@@ -431,6 +539,10 @@ int32_t openlowdin_aim_direct_integrate(
     aim_mc_report rep;
     memset(&rep, 0, sizeof(rep));
     st = aim_mc_integrate_basins(actx, mc, NULL, NULL, max_basins, basins, &rep);
+    /* A nucleus without a maximum of its own is held by the basin of another, and the library says only that the
+     * run did not converge. Name the nucleus instead and give no table. */
+    if (st != AIM_OK && nucleus_gap_out && ol_nuclei_without_maximum(actx, mc, dctx, nucleus_gap_out) > 0)
+        st = OL_AIM_REFUSED;
     if (st == AIM_OK || st == AIM_ERR_CONVERGE) {
         if (n_basins_out) *n_basins_out = rep.n_basins;
         if (sum_gamma_n_out) *sum_gamma_n_out = rep.sum_Gamma_N;
@@ -492,6 +604,8 @@ int32_t openlowdin_aim_direct_integrate(
                 fclose(fp);
             }
         }
+    } else if (st == OL_AIM_REFUSED) {
+        ol_json_refusal(out_json_path, dctx, nucleus_gap_out);
     } else {
         ol_json_failure(out_json_path, st, "aim_mc_integrate_basins");
     }

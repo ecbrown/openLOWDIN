@@ -20,6 +20,7 @@
 module AimDirectBridge_
   use, intrinsic :: iso_c_binding
   use AimStateBuilder_
+  use AimWfxExporter_, only: AIM_ELEMENT_SYMBOLS
   implicit none
 
   public :: &
@@ -68,13 +69,14 @@ module AimDirectBridge_
     end function openlowdin_aim_direct_add_species
 
     function openlowdin_aim_direct_integrate( &
-        ctx_ptr, out_json_path, n_basins_out, sum_gamma_n_out) &
+        ctx_ptr, out_json_path, n_basins_out, sum_gamma_n_out, nucleus_gap_out) &
         bind(C, name="openlowdin_aim_direct_integrate")
       import :: c_ptr, c_char, c_int32_t, c_double
       type(c_ptr), value :: ctx_ptr
       character(kind=c_char), intent(in) :: out_json_path(*)
       integer(c_int32_t), intent(out) :: n_basins_out
       real(c_double), intent(out) :: sum_gamma_n_out
+      real(c_double), intent(inout) :: nucleus_gap_out(4, *)  !! filled when the result is -101
       integer(c_int32_t) :: openlowdin_aim_direct_integrate
     end function openlowdin_aim_direct_integrate
 
@@ -104,6 +106,7 @@ contains
     type(c_ptr) :: pSXYZ, pSKType, pSExp, pSOcc, pSC, pGEA
     integer(c_int32_t) :: rc, hasE, hasEA, hasERDM, nBasins
     real(c_double) :: sumGN
+    real(c_double), allocatable :: nucleusGap(:, :)
     integer :: s
 
     if (present(statusOut)) statusOut = 0
@@ -221,13 +224,17 @@ contains
 
     nBasins = 0_c_int32_t
     sumGN = 0.0_c_double
+    allocate (nucleusGap(4, max(1, state%nAtoms)))
+    nucleusGap = 0.0_c_double
     if (rc == 0_c_int32_t) then
-      rc = openlowdin_aim_direct_integrate(dctx, trim(jsonPath)//c_null_char, nBasins, sumGN)
+      rc = openlowdin_aim_direct_integrate(dctx, trim(jsonPath)//c_null_char, nBasins, sumGN, nucleusGap)
     end if
     call openlowdin_aim_direct_ctx_destroy(dctx)
     if (present(statusOut)) statusOut = int(rc)
     if (rc == 0_c_int32_t) then
       write (*, "(A,I0,A,F12.6)") " [AIM-DIRECT] Integrated MC basins: ", int(nBasins), " sum_Gamma_N=", sumGN
+    else if (rc == -101_c_int32_t) then
+      call AimDirectBridge_reportRefusal(state, nucleusGap, trim(jsonPath))
     else if (rc == 6_c_int32_t .or. rc == -6_c_int32_t) then
       !! AIM_ERR_CONVERGE: the integration ran but not every basin converged; the JSON says which
       write (*, "(A,I0,A,A)") " [AIM-DIRECT] Integration ended with an unconverged basin (rc=", int(rc), &
@@ -237,6 +244,53 @@ contains
       write (0, "(A,I0)") "AIM-DIRECT failed, rc=", int(rc)
     end if
   end subroutine AimDirectBridge_run
+
+  !> The message of a refusal: each nucleus without a density maximum of its own, the nearest maximum and its distance
+  subroutine AimDirectBridge_reportRefusal(state, gap, jsonPath)
+    implicit none
+    type(AimExportState), intent(in) :: state
+    real(c_double), intent(in) :: gap(4, *)
+    character(*), intent(in) :: jsonPath
+    character(16) :: name
+    integer :: a, z
+
+    write (*, "(A)") " [AIM-DIRECT] REFUSED (status -101): no atomic basins for this wavefunction."
+    do a = 1, state%nAtoms
+      if (gap(1, a) == -1.0_c_double) cycle
+      z = nint(state%atomicZ(a))
+      if (z >= 1 .and. z <= size(AIM_ELEMENT_SYMBOLS)) then
+        write (name, "(A,I0)") trim(AIM_ELEMENT_SYMBOLS(z)), a
+      else
+        write (name, "(A,I0)") "X", a
+      end if
+      write (*, "(A,A,A,I0,A,A,A)") " [AIM-DIRECT] Atom ", trim(name), " (center ", a, ") at (", &
+        trim(point(state%atomXYZ(:, a))), ") bohr has no density maximum of its own."
+      if (gap(1, a) >= 0.0_c_double) then
+        write (*, "(A,A,A,A,A)") " [AIM-DIRECT] The nearest maximum is at (", trim(point(gap(2:4, a))), &
+          ") bohr, ", trim(number(gap(1, a))), " bohr away; an atom needs one of its own within 0.3 bohr."
+      end if
+    end do
+    write (*, "(A)") " [AIM-DIRECT] No atomic table and no BIE. `aim run` on the WFX export of this run " // &
+      "(OPENLOWDIN_AIM_EXPORT_DIR) reports the multinuclear basin."
+    write (*, "(A,A)") " [AIM-DIRECT] Status written to ", trim(jsonPath)
+    write (0, "(A)") "AIM-DIRECT refused: a nucleus has no density maximum of its own (status -101)"
+
+  contains
+
+    pure function number(x) result(text)
+      real(c_double), intent(in) :: x
+      character(24) :: text
+      write (text, "(F24.6)") x
+      text = adjustl(text)
+    end function number
+
+    pure function point(x) result(text)
+      real(c_double), intent(in) :: x(3)
+      character(80) :: text
+      text = trim(number(x(1)))//", "//trim(number(x(2)))//", "//trim(number(x(3)))
+    end function point
+
+  end subroutine AimDirectBridge_reportRefusal
 
   subroutine AimDirectBridge_autoRunFromEnv()
     implicit none
